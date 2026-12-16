@@ -1,0 +1,60 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function campaignPath(campaignId) {
+      return /databases/$(database)/documents/campaigns/$(campaignId);
+    }
+
+    function memberPath(campaignId, memberId) {
+      return /databases/$(database)/documents/campaigns/$(campaignId)/members/$(memberId);
+    }
+
+    function canViewCampaign(campaignId) {
+      return signedIn() && (
+        get(campaignPath(campaignId)).data.ownerUid == request.auth.uid ||
+        exists(memberPath(campaignId, request.auth.uid))
+      );
+    }
+
+    match /users/{userId}/agents/{agentId} {
+      allow read, write: if signedIn() && request.auth.uid == userId;
+    }
+
+    match /users/{userId}/campaigns/{campaignId} {
+      allow read, write: if signedIn() && request.auth.uid == userId;
+    }
+
+    match /campaigns/{campaignId} {
+      allow read: if canViewCampaign(campaignId);
+      allow create: if signedIn() &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.keys().hasOnly(['ownerUid', 'name', 'master', 'description', 'updatedAt']);
+      allow update: if signedIn() &&
+        resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.keys().hasOnly(['ownerUid', 'name', 'master', 'description', 'updatedAt']);
+      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+
+      match /members/{memberId} {
+        allow get, list: if canViewCampaign(campaignId);
+        allow create, update: if signedIn() &&
+          request.auth.uid == memberId &&
+          exists(campaignPath(campaignId)) &&
+          request.resource.data.keys().hasOnly(['displayName', 'characterName', 'updatedAt']) &&
+          request.resource.data.displayName is string &&
+          request.resource.data.characterName is string;
+        allow delete: if signedIn() &&
+          (request.auth.uid == memberId ||
+           get(campaignPath(campaignId)).data.ownerUid == request.auth.uid);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
