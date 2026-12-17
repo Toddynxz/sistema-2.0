@@ -6,13 +6,15 @@ O site continua hospedado no GitHub Pages. O Firebase fornece o login Google e a
 - Firestore padrão: região `southamerica-east1` (São Paulo)
 - Authentication: provedor Google ativado
 - Domínio autorizado: `toddynxz.github.io`
-- Regras publicadas: arquivo [`firestore.rules`](firestore.rules)
+- Arquivo local das regras: [`firestore.rules`](firestore.rules)
 
 ## Privacidade e sincronização
 
 As fichas e as cópias privadas de campanhas ficam em `users/{uid}/...`. Cada usuário autenticado só pode ler e gravar os próprios documentos. Ao entrar pela primeira vez em um navegador com dados antigos, o site migra esses dados para a conta que entrou primeiro naquele navegador. Contas seguintes não recebem esses dados locais.
 
-Uma campanha compartilhada tem um documento limitado ao nome, mestre e descrição. O link usa o ID aleatório do documento; apenas usuários autenticados que tenham esse link conseguem abrir esses dados. Cada participante tem um documento em `campaigns/{id}/members/{uid}` com apenas o nome exibido e o nome do personagem. As fichas completas não entram nessa coleção. Os participantes autorizados recebem atualizações de nomes em tempo real.
+Uma campanha compartilhada tem um documento limitado ao nome, mestre e descrição. O link usa o ID aleatório do documento; apenas usuários autenticados que tenham esse link conseguem abrir esses dados. Cada participante tem um documento em `campaigns/{id}/members/{uid}` com apenas o nome exibido e o nome do personagem. A lista de nomes é sincronizada em tempo real.
+
+As fichas completas ficam fora da lista de participantes. Cada jogador escolhe se autoriza o envio da ficha ao mestre ao entrar na campanha. Com autorização, a ficha é sincronizada em `campaigns/{id}/sharedSheets/{sheetId}`. As regras permitem que o dono da campanha (mestre) leia todas as fichas autorizadas; cada jogador só pode ler, atualizar ou remover a própria ficha compartilhada. Os demais participantes não conseguem listar nem ler as fichas dos outros. Desmarcar a autorização ou sair da campanha remove os dados compartilhados desse jogador.
 
 Uma ficha só é publicada quando o dono clica em **Compartilhar ficha**. O documento `sharedAgents/{shareId}` contém a ficha completa e pode ser lido por usuários autenticados que tenham o link. O dono pode revogar o link. Cópias abertas pelo link recebem mudanças em tempo real; cada destinatário mantém uma cópia privada e pode desvinculá-la para editar independentemente. Fichas sem link ativo continuam privadas.
 
@@ -20,13 +22,13 @@ Uma ficha só é publicada quando o dono clica em **Compartilhar ficha**. O docu
 
 O `index.html` carrega os SDKs oficiais do Firebase pela CDN e contém a configuração pública do app Web. A chave de configuração do Firebase Web não é uma senha; as regras do Firestore protegem os dados.
 
-O GitHub Pages não publica as regras do Firestore. Publique primeiro o conteúdo de `firestore.rules` na guia **Firestore → Regras** do Console Firebase; depois, envie `index.html` ao GitHub Pages. A nova regra permite buscar uma campanha pelo ID do link e ler uma ficha compartilhada somente com autenticação e o ID aleatório correspondente. Fichas compartilhadas não podem ser listadas; consultas de campanhas continuam restritas aos donos e participantes.
+O GitHub Pages não publica as regras do Firestore. Publique o conteúdo atualizado de `firestore.rules` na guia **Firestore → Regras** do Console Firebase; depois, envie `index.html` ao GitHub Pages. A regra nova permite que o mestre leia a coleção de fichas autorizadas e limita cada participante à própria ficha. Até publicar as regras, o painel da campanha e a sincronização de fichas completas podem mostrar erro de permissão.
 
 ## Como compartilhar uma campanha
 
 1. Mestre e jogadores entram no site com Google.
 2. O mestre cria a campanha, clica em **Compartilhar** e envia o link.
-3. O jogador abre o link, escolhe a própria ficha na campanha e salva.
-4. A lista de participantes passa a sincronizar sozinha entre as contas. Só nome do jogador e nome do agente são compartilhados.
+3. O jogador abre a campanha, escolhe a própria ficha e decide se autoriza que o mestre veja a ficha completa.
+4. A lista de participantes e as fichas autorizadas sincronizam em tempo real. Os demais jogadores continuam vendo apenas nomes.
 
 Para compartilhar uma ficha com atualizações ao vivo, o dono abre a ficha e clica em **Compartilhar ficha**. O destinatário abre o link e entra com Google. Se o dono revogar o link, a cópia existente fica preservada, mas para de receber atualizações.

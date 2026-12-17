@@ -71,6 +71,40 @@ service cloud.firestore {
           (request.auth.uid == memberId ||
            get(campaignPath(campaignId)).data.ownerUid == request.auth.uid);
       }
+
+      match /sharedSheets/{sheetId} {
+        // Jogadores só podem ler a própria ficha; o dono da campanha pode
+        // listar e abrir as fichas cujo compartilhamento foi autorizado.
+        allow get, list: if signedIn() && (
+          get(campaignPath(campaignId)).data.ownerUid == request.auth.uid ||
+          resource.data.memberUid == request.auth.uid
+        );
+        allow create: if signedIn() &&
+          exists(memberPath(campaignId, request.auth.uid)) &&
+          request.resource.data.memberUid == request.auth.uid &&
+          request.resource.data.keys().hasOnly([
+            'memberUid', 'agentId', 'displayName', 'characterName', 'agent', 'updatedAt'
+          ]) &&
+          request.resource.data.agent is map &&
+          request.resource.data.agentId is string &&
+          request.resource.data.displayName is string &&
+          request.resource.data.characterName is string;
+        allow update: if signedIn() &&
+          exists(memberPath(campaignId, request.auth.uid)) &&
+          resource.data.memberUid == request.auth.uid &&
+          request.resource.data.memberUid == request.auth.uid &&
+          request.resource.data.keys().hasOnly([
+            'memberUid', 'agentId', 'displayName', 'characterName', 'agent', 'updatedAt'
+          ]) &&
+          request.resource.data.agent is map &&
+          request.resource.data.agentId is string &&
+          request.resource.data.displayName is string &&
+          request.resource.data.characterName is string;
+        allow delete: if signedIn() && (
+          resource.data.memberUid == request.auth.uid ||
+          get(campaignPath(campaignId)).data.ownerUid == request.auth.uid
+        );
+      }
     }
 
     match /{document=**} {
