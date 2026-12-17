@@ -367,7 +367,7 @@
   const readLocalState=key=>{try{return JSON.parse(localStorage.getItem(key)||'null')}catch{return null}};
   let db=readLocalState(STORE)||initial();
   let firebaseAuth=null,firebaseStore=null,cloudUser=null,cloudLoading=false,cloudReady=false,authReady=false,authSequence=0,cloudTimer=null,cloudQueue=Promise.resolve();
-  let cloudAgentCache=new Map(),cloudCampaignCache=new Map(),cloudPublicCache=new Map(),cloudMemberCache=new Map();
+  let cloudAgentCache=new Map(),cloudCampaignCache=new Map(),cloudPublicCache=new Map(),cloudMemberCache=new Map(),unavailableSharedCampaigns=new Set();
   let ownAgentsUnsub=null,ownCampaignsUnsub=null,campaignListeners=new Map();
   try{if(window.firebase){if(!firebase.apps.length)firebase.initializeApp(FIREBASE_CONFIG);firebaseAuth=firebase.auth();firebaseStore=firebase.firestore();firebaseAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(()=>{})}}catch(err){console.error('Firebase indisponível',err)}
   const userStoreKey=uidValue=>`${STORE}:user:${uidValue}`;
@@ -377,7 +377,7 @@
   const currentStorageKey=()=>cloudUser?userStoreKey(cloudUser.uid):STORE;
   function persistLocal(){try{localStorage.setItem(currentStorageKey(),JSON.stringify(db))}catch(err){console.warn('Não foi possível gravar o cache local',err)}}
   function stopCloudListeners(){if(ownAgentsUnsub)ownAgentsUnsub();if(ownCampaignsUnsub)ownCampaignsUnsub();ownAgentsUnsub=ownCampaignsUnsub=null;campaignListeners.forEach(group=>group.forEach(unsub=>unsub()));campaignListeners.clear()}
-  function resetCloudCaches(){cloudAgentCache.clear();cloudCampaignCache.clear();cloudPublicCache.clear();cloudMemberCache.clear()}
+  function resetCloudCaches(){cloudAgentCache.clear();cloudCampaignCache.clear();cloudPublicCache.clear();cloudMemberCache.clear();unavailableSharedCampaigns.clear()}
   function authMessage(error){let code=error?.code||'';if(code==='auth/unauthorized-domain')return 'O domínio toddynxz.github.io precisa ser autorizado no Firebase Authentication.';if(code==='auth/popup-blocked')return 'O navegador bloqueou a janela do Google. Permita pop-ups para continuar.';return error?.message||'Não foi possível conectar ao Firebase.'}
   function renderAuthStatus(){let root=document.querySelector('#auth-widget');if(!root)return;if(!firebaseAuth){root.innerHTML='<span class="auth-label"><i class="cloud-dot wait"></i>Login indisponível</span>';return}if(!authReady){root.innerHTML='<span class="auth-label"><i class="cloud-dot wait"></i>Conectando…</span>';return}if(cloudUser){let label=cloudLoading?'Carregando fichas…':cloudReady?(cloudUser.displayName||'Conta conectada'):'Conta conectada · erro de sincronização';root.innerHTML='<span class="auth-label" title="'+esc(cloudReady?'Sincronização privada ativa':'Os dados locais foram preservados')+'"><i class="cloud-dot '+(cloudReady?'':'wait')+'"></i>'+esc(label)+'</span><button class="btn ghost" onclick="signOutGoogle()">Sair</button>';return}root.innerHTML='<span class="auth-label"><i class="cloud-dot off"></i>Entre para acessar suas fichas</span><button class="btn" onclick="signInGoogle()">Entrar com Google</button>'}
   async function signInGoogle(){if(!firebaseAuth){toast('O serviço de login não carregou. Atualize a página e tente novamente.');return}try{await firebaseAuth.signInWithPopup(new firebase.auth.GoogleAuthProvider())}catch(err){toast(authMessage(err))}}
@@ -388,12 +388,48 @@
   function setStatusText(message){let root=document.querySelector('#auth-widget');if(root&&cloudUser)root.title=message}
   function scheduleCloudSync(){if(!cloudUser||!firebaseStore||!cloudReady||cloudLoading)return;clearTimeout(cloudTimer);cloudTimer=setTimeout(()=>{cloudQueue=cloudQueue.then(syncCloudData).catch(err=>{console.error('Falha ao sincronizar',err);setStatusText(authMessage(err));toast('Falha ao sincronizar. Os dados continuam salvos neste dispositivo.')})},650)}
   async function writePrivateCollection(kind,items,cache,collectionName,cleaner=value=>value){let now=new Set(),jobs=[];for(let item of items){if(!item||!item.id)continue;let key=String(item.id),docId=firebaseDocId(key),data=cleaner(jsonCopy(item)),serialized=stableJson(data);now.add(key);if(cache.get(key)===serialized)continue;jobs.push(firebaseStore.collection('users').doc(cloudUser.uid).collection(collectionName).doc(docId).set(data).then(()=>cache.set(key,serialized)))}for(let key of [...cache.keys()])if(!now.has(key)){let docId=firebaseDocId(key);jobs.push(firebaseStore.collection('users').doc(cloudUser.uid).collection(collectionName).doc(docId).delete().then(()=>cache.delete(key)))}await Promise.all(jobs)}
-  async function syncCampaignCloud(){if(!cloudUser||!firebaseStore)return;for(let c of db.campaigns||[]){let cid=campaignCloudId(c);if(!cid)continue;let publicRef=firebaseStore.collection('campaigns').doc(firebaseDocId(cid));if(ownedCampaign(c)){let publicData={ownerUid:cloudUser.uid,name:String(c.name||'Campanha sem nome'),master:String(c.master||''),description:String(c.description||''),updatedAt:firebase.firestore.FieldValue.serverTimestamp()},signature=stableJson({ownerUid:publicData.ownerUid,name:publicData.name,master:publicData.master,description:publicData.description});if(cloudPublicCache.get(cid)!==signature){await publicRef.set(publicData,{merge:true});cloudPublicCache.set(cid,signature)}}let selected=(c.agents||[]).map(id=>db.agents.find(a=>a.id===id)).filter(Boolean),memberRef=publicRef.collection('members').doc(cloudUser.uid),memberKey=cid+':'+cloudUser.uid;if(selected.length){let player=String(cloudUser.displayName||selected[0].player||'Jogador').slice(0,100),characters=selected.map(a=>String(a.name||'Agente sem nome').slice(0,100)),member={displayName:player,characterName:characters.join(', ')},sig=stableJson(member);if(cloudMemberCache.get(memberKey)!==sig){await memberRef.set({...member,updatedAt:firebase.firestore.FieldValue.serverTimestamp()},{merge:true});cloudMemberCache.set(memberKey,sig)}}else if(cloudMemberCache.has(memberKey)){await memberRef.delete();cloudMemberCache.delete(memberKey)}}}
+  async function syncCampaignCloud(){
+    if(!cloudUser||!firebaseStore)return;
+    for(let c of db.campaigns||[]){
+      let cid=campaignCloudId(c);
+      if(!cid)continue;
+      let isOwner=ownedCampaign(c);
+      if(!isOwner&&unavailableSharedCampaigns.has(cid))continue;
+      let publicRef=firebaseStore.collection('campaigns').doc(firebaseDocId(cid));
+      if(isOwner){
+        let publicData={ownerUid:cloudUser.uid,name:String(c.name||'Campanha sem nome'),master:String(c.master||''),description:String(c.description||''),updatedAt:firebase.firestore.FieldValue.serverTimestamp()};
+        let signature=stableJson({ownerUid:publicData.ownerUid,name:publicData.name,master:publicData.master,description:publicData.description});
+        if(cloudPublicCache.get(cid)!==signature){await publicRef.set(publicData,{merge:true});cloudPublicCache.set(cid,signature)}
+      }
+      let selected=(c.agents||[]).map(id=>db.agents.find(a=>a.id===id)).filter(Boolean);
+      let memberRef=publicRef.collection('members').doc(cloudUser.uid),memberKey=cid+':'+cloudUser.uid;
+      try{
+        if(selected.length){
+          let player=String(cloudUser.displayName||selected[0].player||'Jogador').slice(0,100);
+          let characters=selected.map(a=>String(a.name||'Agente sem nome').slice(0,100));
+          let member={displayName:player,characterName:characters.join(', ')},sig=stableJson(member);
+          if(cloudMemberCache.get(memberKey)!==sig){await memberRef.set({...member,updatedAt:firebase.firestore.FieldValue.serverTimestamp()},{merge:true});cloudMemberCache.set(memberKey,sig)}
+          unavailableSharedCampaigns.delete(cid);
+        }else if(cloudMemberCache.has(memberKey)){
+          await memberRef.delete();
+          cloudMemberCache.delete(memberKey);
+        }
+      }catch(err){
+        if(!isOwner&&err?.code==='permission-denied'){
+          unavailableSharedCampaigns.add(cid);
+          cloudMemberCache.delete(memberKey);
+          console.warn('Campanha compartilhada indisponível; a cópia privada foi preservada.',cid);
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
   async function syncCloudData(){if(!cloudUser||!firebaseStore||cloudLoading)return;await writePrivateCollection('agents',db.agents||[],cloudAgentCache,'agents');await writePrivateCollection('campaigns',db.campaigns||[],cloudCampaignCache,'campaigns',cleanCampaign);await syncCampaignCloud();attachCampaignListeners()}
   function attachCampaignListeners(){
     if(!cloudUser||!firebaseStore)return;
     let desired=new Map();
-    for(let c of db.campaigns||[]){let id=campaignCloudId(c);if(id&&(ownedCampaign(c)||(c.agents||[]).length))desired.set(id,c)}
+    for(let c of db.campaigns||[]){let id=campaignCloudId(c),hasSelectedAgent=(c.agents||[]).some(agentId=>db.agents.some(agent=>agent.id===agentId));if(id&&!unavailableSharedCampaigns.has(id)&&(ownedCampaign(c)||hasSelectedAgent))desired.set(id,c)}
     for(let [id,group] of campaignListeners)if(!desired.has(id)){group.forEach(unsub=>unsub());campaignListeners.delete(id)}
     for(let [id] of desired){
       if(campaignListeners.has(id))continue;
