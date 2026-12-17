@@ -28,8 +28,28 @@ service cloud.firestore {
       allow read, write: if signedIn() && request.auth.uid == userId;
     }
 
+    match /sharedAgents/{shareId} {
+      // A ficha só pode ser buscada pelo ID não adivinhável enviado no link.
+      // Não é permitido listar o catálogo de fichas compartilhadas.
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn() &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.keys().hasOnly(['ownerUid', 'agent', 'updatedAt']) &&
+        request.resource.data.agent is map;
+      allow update: if signedIn() &&
+        resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.keys().hasOnly(['ownerUid', 'agent', 'updatedAt']) &&
+        request.resource.data.agent is map;
+      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
     match /campaigns/{campaignId} {
-      allow read: if canViewCampaign(campaignId);
+      // O link contém o ID aleatório; usuários autenticados podem abrir somente
+      // o documento indicado. Listar campanhas continua restrito aos membros.
+      allow get: if signedIn();
+      allow list: if canViewCampaign(campaignId);
       allow create: if signedIn() &&
         request.resource.data.ownerUid == request.auth.uid &&
         request.resource.data.keys().hasOnly(['ownerUid', 'name', 'master', 'description', 'updatedAt']);

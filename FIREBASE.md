@@ -12,17 +12,21 @@ O site continua hospedado no GitHub Pages. O Firebase fornece o login Google e a
 
 As fichas e as cópias privadas de campanhas ficam em `users/{uid}/...`. Cada usuário autenticado só pode ler e gravar os próprios documentos. Ao entrar pela primeira vez em um navegador com dados antigos, o site migra esses dados para a conta que entrou primeiro naquele navegador. Contas seguintes não recebem esses dados locais.
 
-Uma campanha compartilhada tem um documento público limitado ao nome, mestre e descrição. Cada participante tem um documento em `campaigns/{id}/members/{uid}` com apenas o nome exibido e o nome do personagem. As fichas completas não entram nessa coleção. Os participantes autorizados recebem atualizações de nomes em tempo real.
+Uma campanha compartilhada tem um documento limitado ao nome, mestre e descrição. O link usa o ID aleatório do documento; apenas usuários autenticados que tenham esse link conseguem abrir esses dados. Cada participante tem um documento em `campaigns/{id}/members/{uid}` com apenas o nome exibido e o nome do personagem. As fichas completas não entram nessa coleção. Os participantes autorizados recebem atualizações de nomes em tempo real.
+
+Uma ficha só é publicada quando o dono clica em **Compartilhar ficha**. O documento `sharedAgents/{shareId}` contém a ficha completa e pode ser lido por usuários autenticados que tenham o link. O dono pode revogar o link. Cópias abertas pelo link recebem mudanças em tempo real; cada destinatário mantém uma cópia privada e pode desvinculá-la para editar independentemente. Fichas sem link ativo continuam privadas.
 
 ## Publicação
 
 O `index.html` carrega os SDKs oficiais do Firebase pela CDN e contém a configuração pública do app Web. A chave de configuração do Firebase Web não é uma senha; as regras do Firestore protegem os dados.
 
-Para atualizar o site, publique `index.html` no GitHub Pages. O GitHub Pages não publica as regras do Firestore: quando as regras mudarem, publique o conteúdo de `firestore.rules` na guia **Firestore → Regras** do Console Firebase.
+O GitHub Pages não publica as regras do Firestore. Publique primeiro o conteúdo de `firestore.rules` na guia **Firestore → Regras** do Console Firebase; depois, envie `index.html` ao GitHub Pages. A nova regra permite buscar uma campanha pelo ID do link e ler uma ficha compartilhada somente com autenticação e o ID aleatório correspondente. Fichas compartilhadas não podem ser listadas; consultas de campanhas continuam restritas aos donos e participantes.
 
 ## Como compartilhar uma campanha
 
 1. Mestre e jogadores entram no site com Google.
-2. O mestre cria a campanha e envia o código de compartilhamento uma vez.
-3. O jogador importa o código, escolhe a própria ficha na campanha e salva.
-4. A lista de participantes passa a sincronizar sozinha entre as contas.
+2. O mestre cria a campanha, clica em **Compartilhar** e envia o link.
+3. O jogador abre o link, escolhe a própria ficha na campanha e salva.
+4. A lista de participantes passa a sincronizar sozinha entre as contas. Só nome do jogador e nome do agente são compartilhados.
+
+Para compartilhar uma ficha com atualizações ao vivo, o dono abre a ficha e clica em **Compartilhar ficha**. O destinatário abre o link e entra com Google. Se o dono revogar o link, a cópia existente fica preservada, mas para de receber atualizações.
