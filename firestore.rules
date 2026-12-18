@@ -20,6 +20,21 @@ service cloud.firestore {
       );
     }
 
+    function soundRoomPath(roomId) {
+      return /databases/$(database)/documents/soundrooms/$(roomId);
+    }
+
+    function soundMemberPath(roomId, memberId) {
+      return /databases/$(database)/documents/soundrooms/$(roomId)/members/$(memberId);
+    }
+
+    function canUseSoundRoom(roomId) {
+      return signedIn() && (
+        get(soundRoomPath(roomId)).data.ownerUid == request.auth.uid ||
+        exists(soundMemberPath(roomId, request.auth.uid))
+      );
+    }
+
     match /users/{userId}/agents/{agentId} {
       allow read, write: if signedIn() && request.auth.uid == userId;
     }
@@ -39,6 +54,7 @@ service cloud.firestore {
         request.resource.data.agent is map;
       allow update: if signedIn() &&
         resource.data.ownerUid == request.auth.uid &&
+        resource.data.expiresAt > request.time.toMillis() &&
         request.resource.data.ownerUid == request.auth.uid &&
         request.resource.data.keys().hasOnly(['ownerUid', 'agent', 'updatedAt']) &&
         request.resource.data.agent is map;
@@ -104,6 +120,55 @@ service cloud.firestore {
           resource.data.memberUid == request.auth.uid ||
           get(campaignPath(campaignId)).data.ownerUid == request.auth.uid
         );
+      }
+    }
+
+    match /soundrooms/{roomId} {
+      // O convite fornece um ID aleatório. Usuários autenticados podem buscar
+      // aquele ID, mas não podem descobrir/listar salas alheias.
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn() &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.keys().hasOnly(['ownerUid', 'name', 'expiresAt', 'createdAt', 'customSounds']) &&
+        request.resource.data.name is string &&
+        request.resource.data.expiresAt is number &&
+        request.resource.data.customSounds is list;
+      allow update: if signedIn() &&
+        resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.keys().hasOnly(['ownerUid', 'name', 'expiresAt', 'createdAt', 'customSounds']) &&
+        request.resource.data.customSounds is list;
+      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+
+      match /members/{memberId} {
+        // Só o mestre e os participantes veem os nomes presentes na sala.
+        allow get, list: if canUseSoundRoom(roomId);
+        allow create, update: if signedIn() &&
+          request.auth.uid == memberId &&
+          exists(soundRoomPath(roomId)) &&
+          get(soundRoomPath(roomId)).data.expiresAt > request.time.toMillis() &&
+          request.resource.data.keys().hasOnly(['displayName', 'joinedAt']) &&
+          request.resource.data.displayName is string;
+        allow delete: if signedIn() && (
+          request.auth.uid == memberId ||
+          get(soundRoomPath(roomId)).data.ownerUid == request.auth.uid
+        );
+      }
+
+      match /playback/{eventId} {
+        // Participantes recebem apenas o evento atual de reprodução; somente
+        // o dono da sala pode iniciar ou interromper sons.
+        allow get, list: if canUseSoundRoom(roomId);
+        allow create, update: if signedIn() &&
+          get(soundRoomPath(roomId)).data.ownerUid == request.auth.uid &&
+          get(soundRoomPath(roomId)).data.expiresAt > request.time.toMillis() &&
+          request.resource.data.keys().hasOnly(['soundId', 'token', 'action', 'updatedAt']) &&
+          request.resource.data.soundId is string &&
+          request.resource.data.token is string &&
+          request.resource.data.action in ['play', 'stop'];
+        allow delete: if signedIn() &&
+          get(soundRoomPath(roomId)).data.ownerUid == request.auth.uid;
       }
     }
 
