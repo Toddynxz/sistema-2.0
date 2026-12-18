@@ -35,11 +35,31 @@ service cloud.firestore {
       );
     }
 
+    function mapPath(mapId) {
+      return /databases/$(database)/documents/maps/$(mapId);
+    }
+
+    function mapMemberPath(mapId, memberId) {
+      return /databases/$(database)/documents/maps/$(mapId)/members/$(memberId);
+    }
+
+    function canViewMap(mapId) {
+      return signedIn() && (
+        get(mapPath(mapId)).data.ownerUid == request.auth.uid ||
+        exists(mapMemberPath(mapId, request.auth.uid))
+      );
+    }
+
     match /users/{userId}/agents/{agentId} {
       allow read, write: if signedIn() && request.auth.uid == userId;
     }
 
     match /users/{userId}/campaigns/{campaignId} {
+      allow read, write: if signedIn() && request.auth.uid == userId;
+    }
+
+    match /users/{userId}/maps/{mapId} {
+      // Índice privado: cada conta só lista os mapas próprios e convites aceitos.
       allow read, write: if signedIn() && request.auth.uid == userId;
     }
 
@@ -169,6 +189,87 @@ service cloud.firestore {
           request.resource.data.action in ['play', 'stop'];
         allow delete: if signedIn() &&
           get(soundRoomPath(roomId)).data.ownerUid == request.auth.uid;
+      }
+    }
+
+    match /maps/{mapId} {
+      // O ID aleatório funciona como convite; listas de mapas permanecem privadas.
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn() &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.keys().hasOnly([
+          'ownerUid', 'ownerName', 'title', 'description', 'width', 'height',
+          'tiles', 'objects', 'fog', 'grid', 'metersPerTile', 'playersCanEdit',
+          'revision', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.keys().hasAll([
+          'ownerUid', 'ownerName', 'title', 'description', 'width', 'height',
+          'tiles', 'objects', 'fog', 'grid', 'metersPerTile', 'playersCanEdit',
+          'revision', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.ownerName is string && request.resource.data.ownerName.size() <= 80 &&
+        request.resource.data.title is string && request.resource.data.title.size() <= 80 &&
+        request.resource.data.description is string && request.resource.data.description.size() <= 300 &&
+        request.resource.data.width is int && request.resource.data.width >= 10 && request.resource.data.width <= 100 &&
+        request.resource.data.height is int && request.resource.data.height >= 10 && request.resource.data.height <= 80 &&
+        request.resource.data.width * request.resource.data.height <= 8000 &&
+        request.resource.data.tiles is string && request.resource.data.tiles.size() == request.resource.data.width * request.resource.data.height &&
+        request.resource.data.fog is string && request.resource.data.fog.size() == request.resource.data.width * request.resource.data.height &&
+        request.resource.data.objects is list && request.resource.data.objects.size() <= 600 &&
+        request.resource.data.grid is bool && request.resource.data.playersCanEdit is bool &&
+        request.resource.data.metersPerTile is number && request.resource.data.metersPerTile >= 0.25 && request.resource.data.metersPerTile <= 100 &&
+        request.resource.data.revision == 0 &&
+        request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp;
+      allow update: if signedIn() &&
+        request.resource.data.ownerUid == resource.data.ownerUid &&
+        request.resource.data.keys().hasOnly([
+          'ownerUid', 'ownerName', 'title', 'description', 'width', 'height',
+          'tiles', 'objects', 'fog', 'grid', 'metersPerTile', 'playersCanEdit',
+          'revision', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.keys().hasAll([
+          'ownerUid', 'ownerName', 'title', 'description', 'width', 'height',
+          'tiles', 'objects', 'fog', 'grid', 'metersPerTile', 'playersCanEdit',
+          'revision', 'createdAt', 'updatedAt'
+        ]) &&
+        (resource.data.ownerUid == request.auth.uid ||
+          (resource.data.playersCanEdit == true &&
+           exists(mapMemberPath(mapId, request.auth.uid)) &&
+           request.resource.data.ownerName == resource.data.ownerName &&
+           request.resource.data.title == resource.data.title &&
+           request.resource.data.width == resource.data.width &&
+           request.resource.data.height == resource.data.height &&
+           request.resource.data.playersCanEdit == resource.data.playersCanEdit &&
+           request.resource.data.createdAt == resource.data.createdAt)) &&
+        request.resource.data.ownerName is string && request.resource.data.ownerName.size() <= 80 &&
+        request.resource.data.title is string && request.resource.data.title.size() <= 80 &&
+        request.resource.data.description is string && request.resource.data.description.size() <= 300 &&
+        request.resource.data.width is int && request.resource.data.width >= 10 && request.resource.data.width <= 100 &&
+        request.resource.data.height is int && request.resource.data.height >= 10 && request.resource.data.height <= 80 &&
+        request.resource.data.width * request.resource.data.height <= 8000 &&
+        request.resource.data.tiles is string && request.resource.data.tiles.size() == request.resource.data.width * request.resource.data.height &&
+        request.resource.data.fog is string && request.resource.data.fog.size() == request.resource.data.width * request.resource.data.height &&
+        request.resource.data.objects is list && request.resource.data.objects.size() <= 600 &&
+        request.resource.data.grid is bool && request.resource.data.playersCanEdit is bool &&
+        request.resource.data.metersPerTile is number && request.resource.data.metersPerTile >= 0.25 && request.resource.data.metersPerTile <= 100 &&
+        request.resource.data.revision is int && request.resource.data.revision == resource.data.revision + 1 &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.updatedAt is timestamp;
+      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+
+      match /members/{memberId} {
+        allow get, list: if canViewMap(mapId);
+        allow create, update: if signedIn() && request.auth.uid == memberId &&
+          exists(mapPath(mapId)) &&
+          request.resource.data.keys().hasOnly(['displayName', 'role', 'joinedAt']) &&
+          request.resource.data.displayName is string && request.resource.data.displayName.size() <= 80 &&
+          request.resource.data.role == (get(mapPath(mapId)).data.playersCanEdit ? 'editor' : 'viewer') &&
+          request.resource.data.joinedAt is timestamp;
+        allow delete: if signedIn() && (
+          request.auth.uid == memberId ||
+          get(mapPath(mapId)).data.ownerUid == request.auth.uid
+        );
       }
     }
 

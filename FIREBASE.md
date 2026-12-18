@@ -18,6 +18,12 @@ As fichas completas ficam fora da lista de participantes. Cada jogador escolhe s
 
 Uma ficha só é publicada quando o dono clica em **Compartilhar ficha**. O documento `sharedAgents/{shareId}` contém a ficha completa e pode ser lido por usuários autenticados que tenham o link. O dono pode revogar o link. Cópias abertas pelo link recebem mudanças em tempo real; cada destinatário mantém uma cópia privada e pode desvinculá-la para editar independentemente. Fichas sem link ativo continuam privadas.
 
+## Construtor de mapas
+
+A aba **Mapas** cria mapas quadriculados persistentes em `maps/{mapId}`. Cada mapa guarda seu terreno em células compactas e seus objetos em uma lista limitada, em vez de armazenar imagens gigantes. O dono edita; convidados entram pelo link e só editam quando o mestre ativa **Permitir que convidados pintem e movam objetos**. As alterações são salvas no Firestore em tempo real, com controle de revisão para evitar sobrescrever uma versão concorrente sem aviso.
+
+O editor tem 12 tipos de terreno com texturas desenhadas no canvas, 58 carimbos em categorias de natureza, construções, veículos, interior, horror e marcadores. Inclui pincel, preenchimento, linha, área, apagar, mover, girar e redimensionar objetos, marcadores de texto, névoa visual, medição por célula, grade, desfazer/refazer e exportação para PNG ou backup JSON. Se duas edições simultâneas entrarem em conflito, o rascunho local fica guardado para baixar ou aplicar manualmente sobre a versão atual. A névoa é apenas visual: os convidados com acesso ao mapa também recebem os dados das áreas cobertas.
+
 ## Soundboard temporário
 
 Na aba **Soundpad**, o mestre cria uma sala de soundboard válida por oito horas e compartilha o link `?soundroom=...`. A pessoa que recebe o convite precisa entrar explicitamente para ouvir. Só o dono da sala consegue iniciar ou parar os sons; os participantes veem apenas os nomes da sala. O soundboard não usa microfone.
@@ -28,7 +34,7 @@ Os efeitos padrão agora são gravações reais servidas diretamente pelo Wikime
 
 O `index.html` carrega os SDKs oficiais do Firebase pela CDN e contém a configuração pública do app Web. A chave de configuração do Firebase Web não é uma senha; as regras do Firestore protegem os dados.
 
-O GitHub Pages não publica as regras do Firestore. Publique o conteúdo atualizado de `firestore.rules` na guia **Firestore → Regras** do Console Firebase; depois, envie `index.html` ao GitHub Pages. As regras incluem as salas de soundboard: salas sem listagem pública, nomes visíveis apenas ao mestre e participantes, e controle de reprodução reservado ao mestre. Até publicar as regras, o soundboard e as funções de campanha podem mostrar erro de permissão.
+O GitHub Pages não publica as regras do Firestore. Publique o conteúdo atualizado de `firestore.rules` na guia **Firestore → Regras** do Console Firebase; depois, envie `index.html` e `map-editor.js` ao GitHub Pages. As regras incluem salas do Soundpad e mapas: IDs de convite permitem abrir apenas o documento indicado, índices pessoais ficam privados e só o dono (ou convidados autorizados) pode alterar o mapa. Até publicar as regras, criação, entrada e sincronização dos mapas podem mostrar erro de permissão.
 
 ## Como compartilhar uma campanha
 
