@@ -200,12 +200,12 @@ service cloud.firestore {
         request.resource.data.ownerUid == request.auth.uid &&
         request.resource.data.keys().hasOnly([
           'ownerUid', 'ownerName', 'title', 'description', 'width', 'height',
-          'tiles', 'objects', 'fog', 'grid', 'metersPerTile', 'playersCanEdit',
+          'tiles', 'objects', 'fog', 'grid', 'metersPerTile', 'darkness', 'playersCanEdit',
           'revision', 'createdAt', 'updatedAt'
         ]) &&
         request.resource.data.keys().hasAll([
           'ownerUid', 'ownerName', 'title', 'description', 'width', 'height',
-          'tiles', 'objects', 'fog', 'grid', 'metersPerTile', 'playersCanEdit',
+          'tiles', 'objects', 'fog', 'grid', 'metersPerTile', 'darkness', 'playersCanEdit',
           'revision', 'createdAt', 'updatedAt'
         ]) &&
         request.resource.data.ownerName is string && request.resource.data.ownerName.size() <= 80 &&
@@ -219,18 +219,19 @@ service cloud.firestore {
         request.resource.data.objects is list && request.resource.data.objects.size() <= 600 &&
         request.resource.data.grid is bool && request.resource.data.playersCanEdit is bool &&
         request.resource.data.metersPerTile is number && request.resource.data.metersPerTile >= 0.25 && request.resource.data.metersPerTile <= 100 &&
+        request.resource.data.darkness is number && request.resource.data.darkness >= 0 && request.resource.data.darkness <= 0.9 &&
         request.resource.data.revision == 0 &&
         request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp;
       allow update: if signedIn() &&
         request.resource.data.ownerUid == resource.data.ownerUid &&
         request.resource.data.keys().hasOnly([
           'ownerUid', 'ownerName', 'title', 'description', 'width', 'height',
-          'tiles', 'objects', 'fog', 'grid', 'metersPerTile', 'playersCanEdit',
+          'tiles', 'objects', 'fog', 'grid', 'metersPerTile', 'darkness', 'playersCanEdit',
           'revision', 'createdAt', 'updatedAt'
         ]) &&
         request.resource.data.keys().hasAll([
           'ownerUid', 'ownerName', 'title', 'description', 'width', 'height',
-          'tiles', 'objects', 'fog', 'grid', 'metersPerTile', 'playersCanEdit',
+          'tiles', 'objects', 'fog', 'grid', 'metersPerTile', 'darkness', 'playersCanEdit',
           'revision', 'createdAt', 'updatedAt'
         ]) &&
         (resource.data.ownerUid == request.auth.uid ||
@@ -253,6 +254,7 @@ service cloud.firestore {
         request.resource.data.objects is list && request.resource.data.objects.size() <= 600 &&
         request.resource.data.grid is bool && request.resource.data.playersCanEdit is bool &&
         request.resource.data.metersPerTile is number && request.resource.data.metersPerTile >= 0.25 && request.resource.data.metersPerTile <= 100 &&
+        request.resource.data.darkness is number && request.resource.data.darkness >= 0 && request.resource.data.darkness <= 0.9 &&
         request.resource.data.revision is int && request.resource.data.revision == resource.data.revision + 1 &&
         request.resource.data.createdAt == resource.data.createdAt &&
         request.resource.data.updatedAt is timestamp;

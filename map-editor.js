@@ -18,6 +18,7 @@ function mapSnapshot() {
     title: mapData.title, description: mapData.description, width: mapData.width,
     height: mapData.height, tiles: mapData.tiles, objects: jsonCopy(mapData.objects || []),
     fog: mapData.fog, grid: !!mapData.grid, metersPerTile: Number(mapData.metersPerTile) || 1.5,
+    darkness: Math.max(0, Math.min(.9, Number(mapData.darkness) || 0)),
     playersCanEdit: !!mapData.playersCanEdit
   };
 }
@@ -49,10 +50,10 @@ function mapDownloadConflictDraft() {
 function mapApplyConflictDraft() {
   if (!mapConflictDraft || !mapData || !mapCanEdit()) return;
   if (!confirm('Aplicar seu rascunho por cima da versão atual do mapa? As alterações atuais nessas áreas podem ser substituídas.')) return;
-  const { title, description, width, height, tiles, objects, fog, grid, metersPerTile } = mapConflictDraft;
+  const { title, description, width, height, tiles, objects, fog, grid, metersPerTile, darkness } = mapConflictDraft;
   if (width !== mapData.width || height !== mapData.height) { toast('O tamanho do mapa mudou. Baixe o rascunho JSON para recuperá-lo em outro mapa.'); return; }
   try { localStorage.removeItem(mapDraftStorageKey()); } catch {}
-  mapConflictDraft = null; mapCommit({ title, description, width, height, tiles, objects, fog, grid, metersPerTile }); renderMapEditor();
+  mapConflictDraft = null; mapCommit({ title, description, width, height, tiles, objects, fog, grid, metersPerTile, darkness }); renderMapEditor();
   toast('Rascunho aplicado; salvando no mapa compartilhado.');
 }
 function stopMapListeners() {
@@ -184,7 +185,7 @@ async function createMap() {
   if (width * height > 8000) { toast('O mapa pode ter até 8.000 células.'); return; }
   try {
     const ref = firebaseStore.collection('maps').doc();
-    const data = { ownerUid: cloudUser.uid, ownerName: (cloudUser.displayName || 'Mestre').slice(0, 80), title, description: 'Mapa de RPG', width, height, tiles: 'g'.repeat(width * height), objects: [], fog: '0'.repeat(width * height), grid: true, metersPerTile: 1.5, playersCanEdit: false, revision: 0, createdAt: firebase.firestore.FieldValue.serverTimestamp(), updatedAt: firebase.firestore.FieldValue.serverTimestamp() };
+    const data = { ownerUid: cloudUser.uid, ownerName: (cloudUser.displayName || 'Mestre').slice(0, 80), title, description: 'Mapa de RPG', width, height, tiles: 'g'.repeat(width * height), objects: [], fog: '0'.repeat(width * height), grid: true, metersPerTile: 1.5, darkness: 0, playersCanEdit: false, revision: 0, createdAt: firebase.firestore.FieldValue.serverTimestamp(), updatedAt: firebase.firestore.FieldValue.serverTimestamp() };
     const batch = firebaseStore.batch();
     batch.set(ref, data);
     batch.set(firebaseStore.collection('users').doc(cloudUser.uid).collection('maps').doc(ref.id), { mapId: ref.id, title, ownerUid: cloudUser.uid, access: 'mestre', updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
@@ -219,7 +220,7 @@ async function deleteMapById(id) {
 }
 
 function mapCloudState() {
-  return { title: String(mapData.title || 'Mapa sem nome').slice(0, 80), description: String(mapData.description || '').slice(0, 300), width: Number(mapData.width), height: Number(mapData.height), tiles: mapData.tiles, objects: mapData.objects || [], fog: mapData.fog, grid: !!mapData.grid, metersPerTile: Number(mapData.metersPerTile) || 1.5, playersCanEdit: !!mapData.playersCanEdit };
+  return { title: String(mapData.title || 'Mapa sem nome').slice(0, 80), description: String(mapData.description || '').slice(0, 300), width: Number(mapData.width), height: Number(mapData.height), tiles: mapData.tiles, objects: mapData.objects || [], fog: mapData.fog, grid: !!mapData.grid, metersPerTile: Number(mapData.metersPerTile) || 1.5, darkness: Math.max(0, Math.min(.9, Number(mapData.darkness) || 0)), playersCanEdit: !!mapData.playersCanEdit };
 }
 function queueMapSave() {
   mapDirty = true; const status = document.querySelector('#map-save-status'); if (status) status.textContent = 'Salvando automaticamente…';
@@ -300,6 +301,10 @@ function setMapBrush(value) {
 function mapSetGrid(value) { mapCommit({ grid: !!value }); }
 function mapSetPermission(value) { if (!mapIsOwner()) return; mapCommit({ playersCanEdit: !!value }); toast(value ? 'Convidados podem construir neste mapa.' : 'Edição compartilhada desativada.'); }
 function mapSetMeters(value) { mapCommit({ metersPerTile: Math.max(.25, Math.min(100, Number(value) || 1.5)) }); }
+function mapSetDarkness(value) {
+  mapCommit({ darkness: Math.max(0, Math.min(.9, Number(value) || 0)) });
+  const label = document.querySelector('#map-darkness-value'); if (label) label.textContent = `${Math.round((mapData.darkness || 0) * 100)}%`;
+}
 function mapSetTitle(value) { if (!mapIsOwner()) return; mapCommit({ title: String(value || '').trim().slice(0, 80) || 'Mapa sem nome' }); }
 function mapFitView() { mapViewReady = false; mapDrawCanvas(); }
 function mapZoomBy(delta, x, y) {
@@ -366,7 +371,11 @@ function mapFill(x, y) {
 function mapAddObject(x, y) {
   if (!mapCanEdit() || !mapInsideCell(x, y)) return;
   if ((mapData.objects || []).length >= 600) { toast('O mapa chegou ao limite de 600 objetos.'); return; }
-  const object = { id: uid(), kind: mapObject, x, y, size: 1, rotation: 0 }; mapSelectedObjectId = object.id; mapCommit({ objects: [...(mapData.objects || []), object] }); mapRefreshSelectionPanel();
+  const object = mapTool === 'token' && mapPendingToken
+    ? { id: uid(), kind: 'custom-token', tokenName: mapPendingToken.name, imageData: mapPendingToken.imageData, x, y, size: 1, rotation: 0, lightEnabled: false }
+    : { id: uid(), kind: mapObject, x, y, size: 1, rotation: 0 };
+  if (object.imageData && mapInlineImageBytes() + object.imageData.length > 420_000) { toast('Este mapa atingiu o limite de imagens de tokens. Remova imagens antigas ou use carimbos da biblioteca.'); return; }
+  mapSelectedObjectId = object.id; mapCommit({ objects: [...(mapData.objects || []), object] }); mapRefreshSelectionPanel();
 }
 function mapAddLabel(x, y) {
   if (!mapCanEdit()) return; const label = prompt('Texto do marcador:', 'Ponto de interesse'); if (!label) return;
@@ -383,25 +392,76 @@ function mapDeleteSelected() {
 }
 function mapRotateSelected(delta) { const object = (mapData?.objects || []).find(item => item.id === mapSelectedObjectId); if (object) mapUpdateSelected({ rotation: (Number(object.rotation) || 0) + delta }); }
 function mapResizeSelected(delta) { const object = (mapData?.objects || []).find(item => item.id === mapSelectedObjectId); if (object) mapUpdateSelected({ size: Math.max(.55, Math.min(2.4, (Number(object.size) || 1) + delta)) }); }
+function mapCanCarryLight(object) { return !!object && (!!object.imageData || ['agent-token', 'person-token', 'monster-token'].includes(object.kind)); }
+function mapToggleLightSelected() {
+  const object = (mapData?.objects || []).find(item => item.id === mapSelectedObjectId); if (!object || !mapCanCarryLight(object)) return;
+  mapUpdateSelected({ lightEnabled: !object.lightEnabled, lightRadius: object.lightEnabled ? 0 : 7, lightAngle: 54, lightType: object.lightType || 'flashlight' });
+}
+function mapSetLightRange(value) { mapUpdateSelected({ lightRadius: Math.max(2, Math.min(14, Number(value) || 7)) }); }
+function mapCycleLightType() {
+  const object = (mapData?.objects || []).find(item => item.id === mapSelectedObjectId); if (!object || !mapCanCarryLight(object)) return;
+  mapUpdateSelected({ lightType: object.lightType === 'flashlight' ? 'lantern' : 'flashlight' });
+}
+function mapInlineImageBytes(objects = mapData?.objects || []) { return objects.reduce((sum, object) => sum + (typeof object.imageData === 'string' ? object.imageData.length : 0), 0); }
+async function importMapTokenImage(event) {
+  const file = event.target.files?.[0]; if (!file) return;
+  try {
+    if (!mapCanEdit()) throw new Error('Só o mestre ou quem recebeu permissão pode importar tokens.');
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) throw new Error('Escolha uma imagem PNG, JPG ou WebP.');
+    if (file.size > 12_000_000) throw new Error('A imagem original deve ter menos de 12 MB.');
+    const bitmap = await createImageBitmap(file), canvas = document.createElement('canvas'), side = 160, scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale)); canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext('2d'); ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height); bitmap.close?.();
+    let imageData = canvas.toDataURL('image/webp', .68);
+    if (imageData.length > 30_000) {
+      const smaller = document.createElement('canvas'); smaller.width = 128; smaller.height = Math.max(1, Math.round(canvas.height * (128 / canvas.width)));
+      smaller.getContext('2d').drawImage(canvas, 0, 0, smaller.width, smaller.height); imageData = smaller.toDataURL('image/webp', .48);
+    }
+    if (imageData.length > 30_000) { const flat = document.createElement('canvas'); flat.width = canvas.width; flat.height = canvas.height; const flatCtx = flat.getContext('2d'); flatCtx.fillStyle = '#17151d'; flatCtx.fillRect(0, 0, flat.width, flat.height); flatCtx.drawImage(canvas, 0, 0); imageData = flat.toDataURL('image/jpeg', .42); }
+    if (imageData.length > 30_000) throw new Error('Esta imagem não pôde ser compactada o bastante. Escolha uma imagem mais simples.');
+    if (mapInlineImageBytes() + imageData.length > 420_000) throw new Error('Este mapa atingiu o limite de imagens de tokens. Remova algumas imagens ou use carimbos da biblioteca.');
+    mapPendingToken = { imageData, name: file.name.replace(/\.[^.]+$/, '').slice(0, 60) || 'Token' };
+    mapSetTool('token'); mapUpdateTokenUploadUi(); toast('Token pronto. Clique no mapa para posicionar a imagem.');
+  } catch (error) { toast(error.message || 'Não foi possível preparar a imagem do token.'); }
+  finally { event.target.value = ''; }
+}
+function mapUpdateTokenUploadUi() {
+  const status = document.querySelector('#map-token-state'); if (status) status.textContent = mapPendingToken ? `Pronto: ${mapPendingToken.name} · clique no mapa para posicionar` : 'PNG, JPG ou WebP · token redondo com lanterna opcional';
+}
+function mapUseTokenTool() { if (mapPendingToken) mapSetTool('token'); else document.querySelector('#map-token-file')?.click(); }
 function mapRefreshSelectionPanel() {
   const note = document.querySelector('#map-selection-note'), actions = document.querySelector('#map-selection-actions'); if (!note || !actions) return;
   const selected = (mapData?.objects || []).find(object => object.id === mapSelectedObjectId), definition = MAP_OBJECTS.find(object => object.id === selected?.kind);
-  note.textContent = selected ? `${selected.kind === 'label' ? selected.label : definition?.name || 'Objeto'} selecionado` : 'Selecione um objeto para mover, girar, redimensionar ou apagar.';
-  actions.innerHTML = selected && mapCanEdit() ? '<button class="btn ghost small" onclick="mapRotateSelected(-15)">↶ Girar</button><button class="btn ghost small" onclick="mapRotateSelected(15)">↷ Girar</button><button class="btn ghost small" onclick="mapResizeSelected(-.15)">− Tamanho</button><button class="btn ghost small" onclick="mapResizeSelected(.15)">＋ Tamanho</button><button class="btn ghost small" onclick="mapDeleteSelected()">Excluir</button>' : '';
+  note.textContent = selected ? `${selected.tokenName || (selected.kind === 'label' ? selected.label : definition?.name || 'Objeto')} selecionado` : 'Selecione um objeto para mover, girar, redimensionar ou apagar.';
+  actions.innerHTML = selected && mapCanEdit() ? `<button class="btn ghost small" onclick="mapRotateSelected(-15)">↶ Girar</button><button class="btn ghost small" onclick="mapRotateSelected(15)">↷ Girar</button><button class="btn ghost small" onclick="mapResizeSelected(-.15)">− Tamanho</button><button class="btn ghost small" onclick="mapResizeSelected(.15)">＋ Tamanho</button>${mapCanCarryLight(selected) ? `<button class="btn ghost small" onclick="mapToggleLightSelected()">${selected.lightEnabled ? '🔦 Apagar luz' : '🔦 Acender luz'}</button>${selected.lightEnabled ? `<button class="btn ghost small" onclick="mapCycleLightType()">${selected.lightType === 'lantern' ? 'Luz: 360°' : 'Luz: feixe'}</button><label class="map-light-control">Alcance da luz <span>${Number(selected.lightRadius || 7)} células</span><input type="range" min="2" max="14" value="${Number(selected.lightRadius || 7)}" onchange="mapSetLightRange(this.value)"></label>` : ''}` : ''}<button class="btn ghost small" onclick="mapDeleteSelected()">Excluir</button>` : '';
 }
 
-function mapDrawTerrain(ctx, code, x, y, size, index) {
+function mapDrawTerrain(ctx, code, x, y, size, index, state = mapData) {
   const terrain = MAP_TERRAIN_BY_CODE[code] || MAP_TERRAIN_BY_CODE.g;
   let seed = (index * 9301 + 49297) % 233280;
   const random = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
   ctx.fillStyle = terrain.color; ctx.fillRect(x, y, size, size); ctx.save(); ctx.beginPath(); ctx.rect(x, y, size, size); ctx.clip();
   if (code === 'g' || code === 'f') {
-    for (let k = 0; k < 16; k++) { const px = x + random() * size, py = y + random() * size, radius = 1 + random() * 2; ctx.fillStyle = code === 'f' ? ['#103d32', '#285842', '#376b48', '#678455'][k % 4] : ['#6d9b52', '#527f45', '#95a865', '#244f38'][k % 4]; ctx.globalAlpha = .28 + random() * .35; ctx.beginPath(); ctx.ellipse(px, py, radius * 1.5, radius, random() * 3.14, 0, Math.PI * 2); ctx.fill(); }
+    const wash = ctx.createRadialGradient(x + random() * size, y + random() * size, 2, x + size / 2, y + size / 2, size * .9);
+    if (code === 'f') { wash.addColorStop(0, '#477a4a44'); wash.addColorStop(1, '#0a302344'); }
+    else { wash.addColorStop(0, '#b1c87532'); wash.addColorStop(1, '#173d2733'); }
+    ctx.fillStyle = wash; ctx.fillRect(x, y, size, size);
+    for (let k = 0; k < (code === 'f' ? 3 : 9); k++) {
+      const px = x + 3 + random() * (size - 6), py = y + 3 + random() * (size - 6);
+      if (code === 'f') {
+        const radius = 6 + random() * 5; ctx.fillStyle = '#102d24aa'; ctx.beginPath(); ctx.ellipse(px + 1, py + 4, radius * 1.08, radius * .72, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = ['#28543b', '#356b45', '#497b4c', '#1c4937'][k % 4]; ctx.beginPath(); ctx.arc(px, py, radius, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#8fa86666'; ctx.beginPath(); ctx.arc(px - radius * .25, py - radius * .28, radius * .38, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#624b35'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(px, py + radius * .65); ctx.lineTo(px, py + radius + 5); ctx.stroke();
+      } else {
+        ctx.strokeStyle = ['#a1b86a', '#507c42', '#d2c16b'][k % 3]; ctx.globalAlpha = .42 + random() * .25; ctx.lineWidth = 1.1;
+        ctx.beginPath(); ctx.moveTo(px - 2, py + 3); ctx.quadraticCurveTo(px - 4, py - 2, px - 3 + random() * 5, py - 5); ctx.moveTo(px, py + 3); ctx.quadraticCurveTo(px + 1, py - 2, px + 3, py - 4); ctx.stroke();
+      }
+    }
     ctx.globalAlpha = 1;
-    if (code === 'f') for (let k = 0; k < 3; k++) { const px = x + 8 + random() * (size - 16), py = y + 8 + random() * (size - 16); ctx.fillStyle = '#133d31'; ctx.beginPath(); ctx.moveTo(px, py - 8); ctx.lineTo(px - 7, py + 6); ctx.lineTo(px + 7, py + 6); ctx.closePath(); ctx.fill(); ctx.fillStyle = '#624b35'; ctx.fillRect(px - 1, py + 5, 2, 5); }
   } else if (code === 'w' || code === 'd') {
-    ctx.strokeStyle = code === 'd' ? '#5493b4' : '#83c1bd'; ctx.globalAlpha = .32;
-    for (let k = 0; k < 4; k++) { const yy = y + 8 + k * 12 + random() * 3; ctx.lineWidth = 1.4; ctx.beginPath(); ctx.moveTo(x + random() * 8, yy); for (let px = x; px < x + size; px += 12) ctx.quadraticCurveTo(px + 5, yy - 4, px + 12, yy); ctx.stroke(); }
+    ctx.strokeStyle = code === 'd' ? '#78bad0' : '#9bddd1'; ctx.globalAlpha = .28;
+    for (let k = 0; k < 3; k++) { const yy = y + 8 + k * 15 + random() * 5, start = x - random() * 10; ctx.lineWidth = 1 + random() * 1.2; ctx.beginPath(); ctx.moveTo(start, yy); for (let px = start; px < x + size + 14; px += 14) ctx.quadraticCurveTo(px + 7, yy - 4 + random() * 7, px + 14, yy); ctx.stroke(); }
     ctx.globalAlpha = 1; for (let k = 0; k < 3; k++) { ctx.fillStyle = '#d3e9d0'; ctx.globalAlpha = .16; ctx.beginPath(); ctx.arc(x + random() * size, y + random() * size, 1 + random() * 2, 0, Math.PI * 2); ctx.fill(); } ctx.globalAlpha = 1;
   } else if (code === 's') {
     for (let k = 0; k < 20; k++) { ctx.fillStyle = k % 3 ? '#e2c37a' : '#836c42'; ctx.globalAlpha = .28; ctx.beginPath(); ctx.arc(x + random() * size, y + random() * size, .5 + random() * 1.2, 0, Math.PI * 2); ctx.fill(); } ctx.globalAlpha = 1;
@@ -412,8 +472,21 @@ function mapDrawTerrain(ctx, code, x, y, size, index) {
     ctx.strokeStyle = code === 'p' ? '#bd9a6c' : '#45494d'; ctx.globalAlpha = .5; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, y + size * .55); ctx.lineTo(x + size, y + size * .55); ctx.moveTo(x + size * .48, y); ctx.lineTo(x + size * .48, y + size * .55); ctx.moveTo(x + size * .25, y + size * .55); ctx.lineTo(x + size * .25, y + size); ctx.moveTo(x + size * .78, y + size * .55); ctx.lineTo(x + size * .78, y + size); ctx.stroke(); ctx.globalAlpha = 1;
     if (code === 'c') { ctx.strokeStyle = '#98999a'; ctx.beginPath(); ctx.moveTo(x + 7, y + 8); ctx.lineTo(x + 17, y + 15); ctx.lineTo(x + 13, y + 25); ctx.stroke(); }
   } else if (code === 'r') {
-    ctx.fillStyle = '#f3d87c'; ctx.globalAlpha = .78; const roads = mapData?.tiles || '', width = mapData?.width || 1, tx = Math.floor(x / size), ty = Math.floor(y / size), i = ty * width + tx, left = tx > 0 && roads[i - 1] === 'r', right = tx < width - 1 && roads[i + 1] === 'r', up = ty > 0 && roads[i - width] === 'r', down = ty < (mapData?.height || 1) - 1 && roads[i + width] === 'r';
-    ctx.fillRect(x + (left ? 0 : size * .48), y + size * .48, size * (left && right ? 1 : .52), 1.5); ctx.fillRect(x + size * .48, y + (up ? 0 : size * .48), 1.5, size * (up && down ? 1 : .52)); ctx.globalAlpha = 1;
+    const roads = state?.tiles || '', width = state?.width || 1, height = state?.height || 1, tx = Math.floor(x / size), ty = Math.floor(y / size), i = ty * width + tx;
+    const neighbors = { left: tx > 0 && roads[i - 1] === 'r', right: tx < width - 1 && roads[i + 1] === 'r', up: ty > 0 && roads[i - width] === 'r', down: ty < height - 1 && roads[i + width] === 'r' };
+    const cx = x + size / 2, cy = y + size / 2, paths = [];
+    if (neighbors.left) paths.push([cx, cy, x, cy]); if (neighbors.right) paths.push([cx, cy, x + size, cy]);
+    if (neighbors.up) paths.push([cx, cy, cx, y]); if (neighbors.down) paths.push([cx, cy, cx, y + size]);
+    if (!paths.length) paths.push([cx, cy, cx, cy]);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (const [color, lineWidth] of [['#292c30', 34], ['#565b60', 27], ['#484d52', 21]]) {
+      ctx.strokeStyle = color; ctx.lineWidth = lineWidth; ctx.beginPath();
+      for (const [x1, y1, x2, y2] of paths) { ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); } ctx.stroke();
+    }
+    ctx.strokeStyle = '#d3bb75'; ctx.globalAlpha = .8; ctx.lineWidth = 1.5; ctx.setLineDash([7, 8]); ctx.beginPath();
+    if (neighbors.left && neighbors.right) { ctx.moveTo(x, cy); ctx.lineTo(x + size, cy); }
+    else if (neighbors.up && neighbors.down) { ctx.moveTo(cx, y); ctx.lineTo(cx, y + size); }
+    ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1; ctx.lineCap = 'butt';
   } else if (code === 'n') {
     for (let k = 0; k < 8; k++) { ctx.fillStyle = '#fff'; ctx.globalAlpha = .48; ctx.beginPath(); ctx.arc(x + random() * size, y + random() * size, .6 + random() * 1.6, 0, Math.PI * 2); ctx.fill(); } ctx.globalAlpha = 1;
   }
@@ -425,15 +498,35 @@ function mapDrawObject(ctx, object, highlight = false, preview = null) {
   if (object.kind === 'label') {
     const text = String(object.label || 'Marcador'), width = Math.max(70, Math.min(230, text.length * 7 + 18)); ctx.fillStyle = '#17121fe8'; ctx.strokeStyle = '#c68aff'; ctx.lineWidth = 1.5; ctx.beginPath();
     if (ctx.roundRect) ctx.roundRect(-width / 2, -19, width, 38, 7); else ctx.rect(-width / 2, -19, width, 38); ctx.fill(); ctx.stroke(); ctx.fillStyle = '#fff'; ctx.font = '600 13px Inter,Arial,sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, 0, 0, width - 12);
+  } else if (object.imageData) {
+    let image = mapImageCache.get(object.id);
+    if (!image) { image = new Image(); image.onload = () => mapDrawCanvas(); image.src = object.imageData; mapImageCache.set(object.id, image); }
+    ctx.beginPath(); ctx.arc(0, 0, 19 * size, 0, Math.PI * 2); ctx.clip();
+    if (image.complete && image.naturalWidth) ctx.drawImage(image, -19 * size, -19 * size, 38 * size, 38 * size);
+    else { ctx.fillStyle = '#2a2630'; ctx.fill(); }
+    ctx.restore(); ctx.save(); ctx.translate(cx, cy); ctx.rotate(angle); ctx.strokeStyle = object.lightEnabled ? '#ffd97a' : '#d3a4ff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, 0, 20 * size, 0, Math.PI * 2); ctx.stroke();
   } else { ctx.shadowColor = '#000'; ctx.shadowBlur = 5; ctx.font = `${34 * size}px "Segoe UI Emoji","Apple Color Emoji",sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(definition?.icon || '📍', 0, 0); }
   ctx.globalAlpha = 1; if (highlight) { ctx.strokeStyle = '#d4a1ff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, 0, 22 * size, 0, Math.PI * 2); ctx.stroke(); } ctx.restore();
 }
 function mapDrawContent(ctx, state, { showFog = true, showGrid = true } = {}) {
   const width = Number(state.width), height = Number(state.height), tiles = state.tiles || '', fog = state.fog || '0'.repeat(width * height);
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) mapDrawTerrain(ctx, tiles[y * width + x] || 'g', x * MAP_CELL, y * MAP_CELL, MAP_CELL, y * width + x);
-  for (const object of state.objects || []) mapDrawObject(ctx, object, object.id === mapSelectedObjectId, mapMoving?.id === object.id ? mapMoving : null);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) mapDrawTerrain(ctx, tiles[y * width + x] || 'g', x * MAP_CELL, y * MAP_CELL, MAP_CELL, y * width + x, state);
   if (showFog) { ctx.fillStyle = '#080a12e8'; for (let i = 0; i < width * height; i++) if (fog[i] === '1') ctx.fillRect((i % width) * MAP_CELL, Math.floor(i / width) * MAP_CELL, MAP_CELL, MAP_CELL); }
   if (showGrid && state.grid) { ctx.strokeStyle = '#15171b99'; ctx.lineWidth = 1; ctx.beginPath(); for (let x = 0; x <= width; x++) { ctx.moveTo(x * MAP_CELL, 0); ctx.lineTo(x * MAP_CELL, height * MAP_CELL); } for (let y = 0; y <= height; y++) { ctx.moveTo(0, y * MAP_CELL); ctx.lineTo(width * MAP_CELL, y * MAP_CELL); } ctx.stroke(); }
+  const darkness = Math.max(0, Math.min(.9, Number(state.darkness) || 0));
+  if (darkness > .01) {
+    ctx.fillStyle = `rgba(3,6,18,${darkness})`; ctx.fillRect(0, 0, width * MAP_CELL, height * MAP_CELL);
+    ctx.save(); ctx.globalCompositeOperation = 'screen';
+    for (const object of state.objects || []) if (object.lightEnabled && Number(object.lightRadius) > 0) {
+      const cx = (object.x + .5) * MAP_CELL, cy = (object.y + .5) * MAP_CELL, radius = Math.max(2, Math.min(14, Number(object.lightRadius) || 7)) * MAP_CELL, angle = (Number(object.rotation) || 0) * Math.PI / 180 - Math.PI / 2, spread = (Number(object.lightAngle) || 54) * Math.PI / 360;
+      const gradient = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius); gradient.addColorStop(0, 'rgba(255,239,184,.68)'); gradient.addColorStop(.3, 'rgba(255,219,135,.27)'); gradient.addColorStop(1, 'rgba(255,211,123,0)');
+      ctx.fillStyle = gradient;
+      if (object.lightType === 'flashlight') { ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, radius, angle - spread, angle + spread); ctx.closePath(); ctx.fill(); }
+      else { ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill(); }
+    }
+    ctx.restore();
+  }
+  for (const object of state.objects || []) mapDrawObject(ctx, object, object.id === mapSelectedObjectId, mapMoving?.id === object.id ? mapMoving : null);
 }
 function mapDrawCanvas() {
   const canvas = document.querySelector('#mapCanvas'); if (!canvas || !mapData) return;
@@ -459,7 +552,7 @@ function mapOnPointerDown(event) {
   if (['paint', 'erase', 'fog-hide', 'fog-show'].includes(mapTool)) { mapBeginStroke(cell, mapTool); return; }
   if (mapTool === 'fill') { mapFill(cell.x, cell.y); return; }
   if (mapTool === 'line' || mapTool === 'rect') { mapShapeStart = cell; mapShapeEnd = cell; mapDrawCanvas(); return; }
-  if (mapTool === 'object') { mapAddObject(cell.x, cell.y); return; }
+  if (mapTool === 'object' || mapTool === 'token') { mapAddObject(cell.x, cell.y); return; }
   if (mapTool === 'label') { mapAddLabel(cell.x, cell.y); return; }
   if (mapTool === 'select') { const object = mapObjectAt(cell.x, cell.y); mapSelectedObjectId = object?.id || ''; if (object) mapMoving = { id: object.id, x: object.x, y: object.y, fromX: object.x, fromY: object.y }; mapDrawCanvas(); mapRefreshSelectionPanel(); }
 }
@@ -492,18 +585,28 @@ function mapAttachCanvas() {
   canvas.onwheel = event => { event.preventDefault(); const rect = canvas.getBoundingClientRect(); mapZoomBy(event.deltaY < 0 ? 1.12 : .89, event.clientX - rect.left, event.clientY - rect.top); };
   requestAnimationFrame(mapDrawCanvas);
 }
-function mapExportPng() {
-  if (!mapData) return; const canvas = document.createElement('canvas'); canvas.width = mapData.width * MAP_CELL; canvas.height = mapData.height * MAP_CELL;
-  mapDrawContent(canvas.getContext('2d'), mapData, { showFog: true, showGrid: !!mapData.grid });
+async function mapExportPng() {
+  if (!mapData) return;
+  const exportMap = mapSnapshot();
+  const images = (exportMap.objects || []).filter(object => object.imageData).map(object => new Promise(resolve => {
+    let image = mapImageCache.get(object.id);
+    if (image?.complete) { resolve(); return; }
+    if (!image) { image = new Image(); mapImageCache.set(object.id, image); }
+    const onload = image.onload, onerror = image.onerror; image.onload = () => { onload?.(); resolve(); }; image.onerror = () => { onerror?.(); resolve(); }; image.src = object.imageData;
+  }));
+  await Promise.all(images);
+  const canvas = document.createElement('canvas'); canvas.width = exportMap.width * MAP_CELL; canvas.height = exportMap.height * MAP_CELL;
+  const selectedId = mapSelectedObjectId; mapSelectedObjectId = '';
+  mapDrawContent(canvas.getContext('2d'), exportMap, { showFog: true, showGrid: !!exportMap.grid }); mapSelectedObjectId = selectedId;
   canvas.toBlob(blob => {
     if (!blob) { toast('Não foi possível exportar a imagem.'); return; }
     const url = URL.createObjectURL(blob), link = document.createElement('a'); link.href = url;
-    link.download = (mapData.title || 'mapa').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9-]/gi, '-') + '.png'; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    link.download = (exportMap.title || 'mapa').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9-]/gi, '-') + '.png'; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 }
 function mapExportJson() {
   if (!mapData) return;
-  const payload = { format: 'arquivo-paranormal-map-v1', title: mapData.title, width: mapData.width, height: mapData.height, tiles: mapData.tiles, objects: mapData.objects || [], fog: mapData.fog, grid: !!mapData.grid, metersPerTile: mapData.metersPerTile };
+  const payload = { format: 'arquivo-paranormal-map-v1', title: mapData.title, width: mapData.width, height: mapData.height, tiles: mapData.tiles, objects: mapData.objects || [], fog: mapData.fog, grid: !!mapData.grid, metersPerTile: mapData.metersPerTile, darkness: mapData.darkness || 0 };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), url = URL.createObjectURL(blob), link = document.createElement('a');
   link.href = url; link.download = (mapData.title || 'mapa').replace(/[^a-z0-9-]/gi, '-') + '.json'; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -517,14 +620,18 @@ async function importMapBackup(event) {
     const validCodes = new Set(MAP_TERRAINS.map(terrain => terrain.code));
     const tiles = [...data.tiles].map(code => validCodes.has(code) ? code : 'g').join('');
     const fog = typeof data.fog === 'string' && data.fog.length === data.width * data.height ? [...data.fog].map(cell => cell === '1' ? '1' : '0').join('') : '0'.repeat(data.width * data.height);
+    let inlineImageBytes = 0;
     const objects = data.objects.flatMap(object => {
       if (!object || typeof object !== 'object' || !Number.isFinite(Number(object.x)) || !Number.isFinite(Number(object.y))) return [];
       const isLabel = object.kind === 'label' && String(object.label || '').trim();
-      if (!isLabel && !MAP_OBJECTS.some(item => item.id === object.kind)) return [];
-      return [{ id: uid(), kind: isLabel ? 'label' : object.kind, ...(isLabel ? { label: String(object.label).slice(0, 60) } : {}), x: Math.max(0, Math.min(data.width - 1, Math.round(Number(object.x)))), y: Math.max(0, Math.min(data.height - 1, Math.round(Number(object.y)))), size: Math.max(.55, Math.min(2.4, Number(object.size) || 1)), rotation: ((Math.round(Number(object.rotation) || 0) % 360) + 360) % 360 }];
+      const isImageToken = object.kind === 'custom-token' && typeof object.imageData === 'string' && /^data:image\/(webp|png|jpeg);base64,/.test(object.imageData) && object.imageData.length <= 30_000 && inlineImageBytes + object.imageData.length <= 420_000;
+      if (!isLabel && !isImageToken && !MAP_OBJECTS.some(item => item.id === object.kind)) return [];
+      if (isImageToken) inlineImageBytes += object.imageData.length;
+      return [{ id: uid(), kind: isLabel ? 'label' : object.kind, ...(isLabel ? { label: String(object.label).slice(0, 60) } : {}), ...(isImageToken ? { tokenName: String(object.tokenName || 'Token').slice(0, 60), imageData: object.imageData } : {}), ...(object.lightEnabled && (isImageToken || ['agent-token', 'person-token', 'monster-token'].includes(object.kind)) ? { lightEnabled: true, lightRadius: Math.max(2, Math.min(14, Number(object.lightRadius) || 7)), lightAngle: Math.max(25, Math.min(100, Number(object.lightAngle) || 54)), lightType: object.lightType === 'lantern' ? 'lantern' : 'flashlight' } : {}), x: Math.max(0, Math.min(data.width - 1, Math.round(Number(object.x)))), y: Math.max(0, Math.min(data.height - 1, Math.round(Number(object.y)))), size: Math.max(.55, Math.min(2.4, Number(object.size) || 1)), rotation: ((Math.round(Number(object.rotation) || 0) % 360) + 360) % 360 }];
     });
     const metersPerTile = Math.max(.25, Math.min(100, Number(data.metersPerTile) || 1.5));
-    const ref = firebaseStore.collection('maps').doc(), map = { ownerUid: cloudUser.uid, ownerName: (cloudUser.displayName || 'Mestre').slice(0, 80), title: String(data.title || 'Mapa importado').slice(0, 80), description: 'Mapa importado', width: data.width, height: data.height, tiles, objects, fog, grid: data.grid !== false, metersPerTile, playersCanEdit: false, revision: 0, createdAt: firebase.firestore.FieldValue.serverTimestamp(), updatedAt: firebase.firestore.FieldValue.serverTimestamp() };
+    const darkness = Math.max(0, Math.min(.9, Number(data.darkness) || 0));
+    const ref = firebaseStore.collection('maps').doc(), map = { ownerUid: cloudUser.uid, ownerName: (cloudUser.displayName || 'Mestre').slice(0, 80), title: String(data.title || 'Mapa importado').slice(0, 80), description: 'Mapa importado', width: data.width, height: data.height, tiles, objects, fog, grid: data.grid !== false, metersPerTile, darkness, playersCanEdit: false, revision: 0, createdAt: firebase.firestore.FieldValue.serverTimestamp(), updatedAt: firebase.firestore.FieldValue.serverTimestamp() };
     const batch = firebaseStore.batch();
     batch.set(ref, map);
     batch.set(firebaseStore.collection('users').doc(cloudUser.uid).collection('maps').doc(ref.id), { mapId: ref.id, title: map.title, ownerUid: cloudUser.uid, access: 'mestre', updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
@@ -543,6 +650,15 @@ function renderMapEditor() {
     const banner = document.createElement('section'); banner.className = 'map-conflict-banner';
     banner.innerHTML = `<p>Há um rascunho local de uma edição simultânea, guardado neste navegador. Você pode baixá-lo, aplicar sobre o mapa atual ou descartar.</p><div class="map-conflict-actions"><button class="btn ghost small" onclick="mapDownloadConflictDraft()">Baixar rascunho</button><button class="btn small" onclick="mapApplyConflictDraft()" ${editable ? '' : 'disabled'}>Aplicar rascunho</button><button class="btn ghost small" onclick="mapDiscardConflictDraft()">Descartar</button></div>`;
     root.querySelector('.map-editor-head')?.after(banner);
+  }
+  const toolGrid = root.querySelector('.map-tool-grid');
+  toolGrid?.insertAdjacentHTML('afterend', `<div class="map-token-import"><input id="map-token-file" type="file" accept="image/png,image/jpeg,image/webp" hidden ${editable ? '' : 'disabled'} onchange="importMapTokenImage(event)"><button class="map-tool-btn ${mapTool === 'token' ? 'active' : ''}" data-map-tool="token" ${editable ? '' : 'disabled'} onclick="mapUseTokenTool()">📷 Importar / posicionar token</button><span id="map-token-state">${mapPendingToken ? `Pronto: ${esc(mapPendingToken.name)} · clique no mapa para posicionar` : 'PNG, JPG ou WebP · token redondo com lanterna opcional'}</span></div>`);
+  const sideSections = root.querySelectorAll('.map-side-right .map-side-section');
+  if (sideSections[1]) {
+    const lighting = document.createElement('div'); lighting.className = 'map-lighting-box';
+    const darkness = Math.round(Math.max(0, Math.min(.9, Number(mapData.darkness) || 0)) * 100);
+    lighting.innerHTML = `<strong>Iluminação do cenário</strong><label>Escuridão ambiente <span id="map-darkness-value">${darkness}%</span><input type="range" min="0" max="90" step="5" value="${darkness}" ${editable ? '' : 'disabled'} oninput="document.querySelector('#map-darkness-value').textContent=this.value+'%'" onchange="mapSetDarkness(this.value/100)"></label><small>Ative uma lanterna no token selecionado; gire o token para apontar o feixe.</small>`;
+    sideSections[1].append(lighting);
   }
   const undoButton = root.querySelector('button[onclick="mapUndo()"]'), redoButton = root.querySelector('button[onclick="mapRedo()"]');
   if (undoButton) undoButton.id = 'mapUndoBtn'; if (redoButton) redoButton.id = 'mapRedoBtn';
