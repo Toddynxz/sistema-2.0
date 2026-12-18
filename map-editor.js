@@ -68,6 +68,7 @@ function mapSetUrl(id = '') {
   history.replaceState({}, document.title, url.toString());
 }
 function closeActiveMapView() {
+  mapHideContextMenu(); mapAimPreview = null; mapAimLightFromId = '';
   if (mapStroke) mapFinishStroke();
   if (mapDirty && mapCanEdit()) void saveMapCloud();
   if (mapSaveTimer) clearTimeout(mapSaveTimer);
@@ -79,7 +80,7 @@ function openMap(value) {
   let id = String(value || '').trim();
   try { const url = new URL(id); id = url.searchParams.get('map') || ''; } catch {}
   if (!/^[A-Za-z0-9_-]{8,100}$/.test(id)) { toast('Link do mapa inválido. Confira o convite.'); return; }
-  stopMapListeners(); activeMapId = id; mapData = null; mapJoined = false; mapLoading = false; mapEditVersion = 0; mapConflictDraft = null;
+  stopMapListeners(); activeMapId = id; mapData = null; mapJoined = false; mapLoading = false; mapEditVersion = 0; mapConflictDraft = null; mapTool = 'select';
   mapError = ''; mapDirty = false; mapHistory = []; mapFuture = []; mapViewReady = false;
   db.activeAgent = null; db.activeCampaignId = null; db.activePage = 'maps'; mapSetUrl(id);
   save(); syncNav(); renderMaps();
@@ -275,7 +276,8 @@ function mapUpdateHistoryControls() {
 }
 function mapSetTool(tool) {
   if (mapStroke) mapFinishStroke();
-  mapTool = tool; mapPointerDown = false; mapStroke = null; mapShapeStart = mapShapeEnd = null; mapMeasure = null;
+  mapHideContextMenu(); if (tool !== 'aim-light') { mapAimPreview = null; mapAimLightFromId = ''; }
+  mapTool = tool; mapPointerDown = false; mapStroke = null; mapMoving = null; mapShapeStart = mapShapeEnd = null; mapMeasure = null;
   document.querySelectorAll('[data-map-tool]').forEach(button => button.classList.toggle('active', button.dataset.mapTool === tool)); mapDrawCanvas();
 }
 function selectMapTerrain(id) {
@@ -375,7 +377,8 @@ function mapAddObject(x, y) {
     ? { id: uid(), kind: 'custom-token', tokenName: mapPendingToken.name, imageData: mapPendingToken.imageData, x, y, size: 1, rotation: 0, lightEnabled: false }
     : { id: uid(), kind: mapObject, x, y, size: 1, rotation: 0 };
   if (object.imageData && mapInlineImageBytes() + object.imageData.length > 420_000) { toast('Este mapa atingiu o limite de imagens de tokens. Remova imagens antigas ou use carimbos da biblioteca.'); return; }
-  mapSelectedObjectId = object.id; mapCommit({ objects: [...(mapData.objects || []), object] }); mapRefreshSelectionPanel();
+  mapSelectedObjectId = object.id; mapCommit({ objects: [...(mapData.objects || []), object] }); mapSetTool('select'); mapRefreshSelectionPanel();
+  if (object.kind === 'custom-token') { const status = document.querySelector('#map-token-state'); if (status) status.textContent = `${object.tokenName} posicionado · selecione e arraste para mover; clique direito para a lanterna`; }
 }
 function mapAddLabel(x, y) {
   if (!mapCanEdit()) return; const label = prompt('Texto do marcador:', 'Ponto de interesse'); if (!label) return;
@@ -395,12 +398,44 @@ function mapResizeSelected(delta) { const object = (mapData?.objects || []).find
 function mapCanCarryLight(object) { return !!object && (!!object.imageData || ['agent-token', 'person-token', 'monster-token'].includes(object.kind)); }
 function mapToggleLightSelected() {
   const object = (mapData?.objects || []).find(item => item.id === mapSelectedObjectId); if (!object || !mapCanCarryLight(object)) return;
-  mapUpdateSelected({ lightEnabled: !object.lightEnabled, lightRadius: object.lightEnabled ? 0 : 7, lightAngle: 54, lightType: object.lightType || 'flashlight' });
+  mapUpdateSelected({ lightEnabled: !object.lightEnabled, lightRadius: object.lightEnabled ? 0 : 7, lightAngle: 54, lightDirection: Number(object.lightDirection) || Number(object.rotation) || 0, lightType: object.lightType || 'flashlight' });
 }
 function mapSetLightRange(value) { mapUpdateSelected({ lightRadius: Math.max(2, Math.min(14, Number(value) || 7)) }); }
 function mapCycleLightType() {
   const object = (mapData?.objects || []).find(item => item.id === mapSelectedObjectId); if (!object || !mapCanCarryLight(object)) return;
   mapUpdateSelected({ lightType: object.lightType === 'flashlight' ? 'lantern' : 'flashlight' });
+}
+function mapHideContextMenu() { document.querySelector('#map-context-menu')?.remove(); mapContextMenuId = ''; }
+function mapContextSelectObject() { mapSelectedObjectId = mapContextMenuId; mapHideContextMenu(); mapSetTool('select'); mapRefreshSelectionPanel(); }
+function mapContextToggleLight() { mapSelectedObjectId = mapContextMenuId; mapHideContextMenu(); mapToggleLightSelected(); }
+function mapContextCycleLight() { mapSelectedObjectId = mapContextMenuId; mapHideContextMenu(); mapCycleLightType(); }
+function mapContextSetLightRange(value) { mapSelectedObjectId = mapContextMenuId; mapHideContextMenu(); mapSetLightRange(value); }
+function mapContextAimLight() {
+  const id = mapContextMenuId, object = (mapData?.objects || []).find(item => item.id === id); if (!object || !mapCanCarryLight(object)) return;
+  mapSelectedObjectId = id; mapHideContextMenu();
+  if (!object.lightEnabled || object.lightType !== 'flashlight') mapUpdateSelected({ lightEnabled: true, lightType: 'flashlight', lightRadius: Number(object.lightRadius) || 7, lightAngle: 54 });
+  mapAimLightFromId = id; mapSetTool('aim-light'); toast('Clique ou arraste no mapa para apontar o feixe.');
+}
+function mapShowContextMenu(event) {
+  if (!mapCanEdit()) { mapHideContextMenu(); return; }
+  const cell = mapCellFromEvent(event), object = mapObjectAt(cell.x, cell.y); if (!object) { mapHideContextMenu(); return; }
+  event.preventDefault();
+  if (mapTool === 'aim-light') { mapAimLightFromId = ''; mapAimPreview = null; mapTool = 'select'; document.querySelectorAll('[data-map-tool]').forEach(button => button.classList.toggle('active', button.dataset.mapTool === 'select')); }
+  mapSelectedObjectId = object.id; mapContextMenuId = object.id; mapRefreshSelectionPanel();
+  mapDrawCanvas();
+  const definition = MAP_OBJECTS.find(item => item.id === object.kind), title = esc(object.tokenName || (object.kind === 'label' ? object.label : definition?.name || 'Token'));
+  const menu = document.createElement('div'); menu.id = 'map-context-menu'; menu.className = 'map-context-menu';
+  menu.innerHTML = `<strong>${title}</strong><button onclick="mapContextSelectObject()">↖ Selecionar / mover</button>${mapCanCarryLight(object) ? `<button onclick="mapContextToggleLight()">${object.lightEnabled ? '🔦 Apagar lanterna' : '🔦 Acender lanterna'}</button><button onclick="mapContextAimLight()">↗ Apontar feixe</button><button onclick="mapContextCycleLight()">${object.lightType === 'lantern' ? 'Luz atual: 360° · trocar para feixe' : 'Luz atual: feixe · trocar para 360°'}</button><label>Alcance <select onchange="mapContextSetLightRange(this.value)">${[2,4,6,7,9,11,14].map(value => `<option value="${value}" ${Number(object.lightRadius || 7) === value ? 'selected' : ''}>${value} células</option>`).join('')}</select></label>` : ''}<button class="map-context-close" onclick="mapHideContextMenu()">Fechar</button>`;
+  document.body.append(menu);
+  const left = Math.max(8, Math.min(event.clientX, window.innerWidth - menu.offsetWidth - 8)), top = Math.max(8, Math.min(event.clientY, window.innerHeight - menu.offsetHeight - 8));
+  menu.style.left = `${left}px`; menu.style.top = `${top}px`;
+}
+function mapUpdateAimPreview(cell) {
+  if (!mapAimLightFromId) return;
+  const object = (mapData?.objects || []).find(item => item.id === mapAimLightFromId); if (!object) return;
+  const dx = cell.px - (object.x + .5) * MAP_CELL, dy = cell.py - (object.y + .5) * MAP_CELL;
+  if (Math.hypot(dx, dy) < 3) return;
+  mapAimPreview = { id: object.id, rotation: Math.atan2(dy, dx) * 180 / Math.PI + 90 };
 }
 function mapInlineImageBytes(objects = mapData?.objects || []) { return objects.reduce((sum, object) => sum + (typeof object.imageData === 'string' ? object.imageData.length : 0), 0); }
 async function importMapTokenImage(event) {
@@ -426,9 +461,9 @@ async function importMapTokenImage(event) {
   finally { event.target.value = ''; }
 }
 function mapUpdateTokenUploadUi() {
-  const status = document.querySelector('#map-token-state'); if (status) status.textContent = mapPendingToken ? `Pronto: ${mapPendingToken.name} · clique no mapa para posicionar` : 'PNG, JPG ou WebP · token redondo com lanterna opcional';
+  const status = document.querySelector('#map-token-state'); if (status) status.textContent = mapPendingToken ? (mapTool === 'token' ? `Pronto: ${mapPendingToken.name} · clique no mapa para posicionar` : `${mapPendingToken.name} carregado · arraste tokens para mover; use o botão para posicionar outro`) : 'PNG, JPG ou WebP · token redondo com lanterna opcional';
 }
-function mapUseTokenTool() { if (mapPendingToken) mapSetTool('token'); else document.querySelector('#map-token-file')?.click(); }
+function mapUseTokenTool() { if (mapPendingToken) { mapSetTool('token'); mapUpdateTokenUploadUi(); } else document.querySelector('#map-token-file')?.click(); }
 function mapRefreshSelectionPanel() {
   const note = document.querySelector('#map-selection-note'), actions = document.querySelector('#map-selection-actions'); if (!note || !actions) return;
   const selected = (mapData?.objects || []).find(object => object.id === mapSelectedObjectId), definition = MAP_OBJECTS.find(object => object.id === selected?.kind);
@@ -493,7 +528,7 @@ function mapDrawTerrain(ctx, code, x, y, size, index, state = mapData) {
   ctx.restore();
 }
 function mapDrawObject(ctx, object, highlight = false, preview = null) {
-  const definition = MAP_OBJECTS.find(item => item.id === object.kind), cx = ((preview?.x ?? object.x) + .5) * MAP_CELL, cy = ((preview?.y ?? object.y) + .5) * MAP_CELL, size = Math.max(.55, Math.min(2.4, Number(object.size) || 1)), angle = (Number(object.rotation) || 0) * Math.PI / 180;
+  const definition = MAP_OBJECTS.find(item => item.id === object.kind), cx = ((preview?.x ?? object.x) + .5) * MAP_CELL, cy = ((preview?.y ?? object.y) + .5) * MAP_CELL, size = Math.max(.55, Math.min(2.4, Number(object.size) || 1)), angle = (Number(object.imageData ? object.rotation : preview?.rotation ?? object.rotation) || 0) * Math.PI / 180;
   ctx.save(); ctx.translate(cx, cy); ctx.rotate(angle); ctx.globalAlpha = .92; ctx.fillStyle = '#0b0d0dbb'; ctx.beginPath(); ctx.ellipse(0, 13 * size, 15 * size, 6 * size, 0, 0, Math.PI * 2); ctx.fill();
   if (object.kind === 'label') {
     const text = String(object.label || 'Marcador'), width = Math.max(70, Math.min(230, text.length * 7 + 18)); ctx.fillStyle = '#17121fe8'; ctx.strokeStyle = '#c68aff'; ctx.lineWidth = 1.5; ctx.beginPath();
@@ -518,7 +553,7 @@ function mapDrawContent(ctx, state, { showFog = true, showGrid = true } = {}) {
     ctx.fillStyle = `rgba(3,6,18,${darkness})`; ctx.fillRect(0, 0, width * MAP_CELL, height * MAP_CELL);
     ctx.save(); ctx.globalCompositeOperation = 'screen';
     for (const object of state.objects || []) if (object.lightEnabled && Number(object.lightRadius) > 0) {
-      const cx = (object.x + .5) * MAP_CELL, cy = (object.y + .5) * MAP_CELL, radius = Math.max(2, Math.min(14, Number(object.lightRadius) || 7)) * MAP_CELL, angle = (Number(object.rotation) || 0) * Math.PI / 180 - Math.PI / 2, spread = (Number(object.lightAngle) || 54) * Math.PI / 360;
+      const cx = (object.x + .5) * MAP_CELL, cy = (object.y + .5) * MAP_CELL, radius = Math.max(2, Math.min(14, Number(object.lightRadius) || 7)) * MAP_CELL, rotation = mapAimPreview?.id === object.id ? mapAimPreview.rotation : (object.lightDirection ?? object.rotation), angle = (Number(rotation) || 0) * Math.PI / 180 - Math.PI / 2, spread = (Number(object.lightAngle) || 54) * Math.PI / 360;
       const gradient = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius); gradient.addColorStop(0, 'rgba(255,239,184,.68)'); gradient.addColorStop(.3, 'rgba(255,219,135,.27)'); gradient.addColorStop(1, 'rgba(255,211,123,0)');
       ctx.fillStyle = gradient;
       if (object.lightType === 'flashlight') { ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, radius, angle - spread, angle + spread); ctx.closePath(); ctx.fill(); }
@@ -526,7 +561,10 @@ function mapDrawContent(ctx, state, { showFog = true, showGrid = true } = {}) {
     }
     ctx.restore();
   }
-  for (const object of state.objects || []) mapDrawObject(ctx, object, object.id === mapSelectedObjectId, mapMoving?.id === object.id ? mapMoving : null);
+  for (const object of state.objects || []) {
+    const preview = mapMoving?.id === object.id ? mapMoving : mapAimPreview?.id === object.id ? { rotation: mapAimPreview.rotation } : null;
+    mapDrawObject(ctx, object, object.id === mapSelectedObjectId, preview);
+  }
 }
 function mapDrawCanvas() {
   const canvas = document.querySelector('#mapCanvas'); if (!canvas || !mapData) return;
@@ -539,26 +577,33 @@ function mapDrawCanvas() {
   if (mapMouseCell && mapInsideCell(mapMouseCell.x, mapMouseCell.y)) { ctx.strokeStyle = mapCanEdit() ? '#dcabff' : '#80c7ff'; ctx.lineWidth = 1.5 / mapZoom; ctx.strokeRect(mapMouseCell.x * MAP_CELL + 1, mapMouseCell.y * MAP_CELL + 1, MAP_CELL - 2, MAP_CELL - 2); }
   ctx.restore();
   const status = document.querySelector('#map-cursor-status');
-  if (status) { let text = mapMouseCell && mapInsideCell(mapMouseCell.x, mapMouseCell.y) ? `Célula ${mapMouseCell.x + 1}, ${mapMouseCell.y + 1}` : 'Arraste para navegar · roda do mouse para zoom'; if (mapMeasure) { const cells = Math.hypot(mapMeasure.x2 - mapMeasure.x1, mapMeasure.y2 - mapMeasure.y1); text = `Distância: ${(cells * Number(mapData.metersPerTile || 1.5)).toFixed(1)} m (${cells.toFixed(1)} células)`; } status.textContent = text; }
+  if (status) { let text = mapTool === 'aim-light' ? 'Clique ou arraste para apontar a lanterna · botão direito no token para opções' : mapTool === 'select' ? 'Arraste um token para mover · clique direito abre a lanterna' : mapMouseCell && mapInsideCell(mapMouseCell.x, mapMouseCell.y) ? `Célula ${mapMouseCell.x + 1}, ${mapMouseCell.y + 1}` : 'Arraste para navegar · roda do mouse para zoom'; if (mapMeasure) { const cells = Math.hypot(mapMeasure.x2 - mapMeasure.x1, mapMeasure.y2 - mapMeasure.y1); text = `Distância: ${(cells * Number(mapData.metersPerTile || 1.5)).toFixed(1)} m (${cells.toFixed(1)} células)`; } status.textContent = text; }
   const zoom = document.querySelector('#map-zoom-label'); if (zoom) zoom.textContent = `${Math.round(mapZoom * 100)}%`;
 }
 function mapOnPointerDown(event) {
   const canvas = event.currentTarget, cell = mapCellFromEvent(event);
-  if (event.button === 1 || mapSpaceDown || mapTool === 'hand') { mapPanGesture = { x: event.clientX, y: event.clientY, panX: mapPanX, panY: mapPanY }; canvas.setPointerCapture(event.pointerId); event.preventDefault(); return; }
+  if (event.button === 0) mapHideContextMenu();
+  if (event.button === 1 || (event.button === 0 && (mapSpaceDown || mapTool === 'hand'))) { mapPanGesture = { x: event.clientX, y: event.clientY, panX: mapPanX, panY: mapPanY }; canvas.setPointerCapture(event.pointerId); event.preventDefault(); return; }
   if (event.button !== 0) return;
   canvas.setPointerCapture(event.pointerId); mapPointerDown = true; mapMouseCell = cell;
   if (mapTool === 'measure') { mapMeasure = { x1: cell.x, y1: cell.y, x2: cell.x, y2: cell.y }; mapDrawCanvas(); return; }
   if (!mapCanEdit()) return;
+  if (mapTool === 'aim-light') { mapAimPreview = null; mapUpdateAimPreview(cell); mapDrawCanvas(); return; }
   if (['paint', 'erase', 'fog-hide', 'fog-show'].includes(mapTool)) { mapBeginStroke(cell, mapTool); return; }
   if (mapTool === 'fill') { mapFill(cell.x, cell.y); return; }
   if (mapTool === 'line' || mapTool === 'rect') { mapShapeStart = cell; mapShapeEnd = cell; mapDrawCanvas(); return; }
+  if (['select', 'object', 'token'].includes(mapTool)) {
+    const object = mapObjectAt(cell.x, cell.y);
+    if (object) { mapSelectedObjectId = object.id; mapMoving = { id: object.id, x: object.x, y: object.y, fromX: object.x, fromY: object.y }; mapDrawCanvas(); mapRefreshSelectionPanel(); return; }
+  }
   if (mapTool === 'object' || mapTool === 'token') { mapAddObject(cell.x, cell.y); return; }
   if (mapTool === 'label') { mapAddLabel(cell.x, cell.y); return; }
-  if (mapTool === 'select') { const object = mapObjectAt(cell.x, cell.y); mapSelectedObjectId = object?.id || ''; if (object) mapMoving = { id: object.id, x: object.x, y: object.y, fromX: object.x, fromY: object.y }; mapDrawCanvas(); mapRefreshSelectionPanel(); }
+  if (mapTool === 'select') { mapSelectedObjectId = ''; mapDrawCanvas(); mapRefreshSelectionPanel(); }
 }
 function mapOnPointerMove(event) {
   const cell = mapCellFromEvent(event); mapMouseCell = cell;
   if (mapPanGesture) { mapPanX = mapPanGesture.panX + (event.clientX - mapPanGesture.x); mapPanY = mapPanGesture.panY + (event.clientY - mapPanGesture.y); mapDrawCanvas(); return; }
+  if (mapAimPreview && mapPointerDown && mapCanEdit()) { mapUpdateAimPreview(cell); mapDrawCanvas(); return; }
   if (mapTool === 'measure' && mapPointerDown && mapMeasure) { mapMeasure.x2 = cell.x; mapMeasure.y2 = cell.y; mapDrawCanvas(); return; }
   if (mapStroke && mapPointerDown && mapCanEdit()) { mapApplyStrokePoint(cell); mapData = { ...mapData, tiles: mapStroke.tiles.join(''), fog: mapStroke.fog.join(''), objects: mapStroke.objects }; mapDrawCanvas(); return; }
   if (mapMoving && mapPointerDown && mapCanEdit()) { mapMoving.x = Math.max(0, Math.min(mapData.width - 1, cell.x)); mapMoving.y = Math.max(0, Math.min(mapData.height - 1, cell.y)); mapDrawCanvas(); return; }
@@ -567,6 +612,11 @@ function mapOnPointerMove(event) {
 }
 function mapOnPointerUp(event) {
   if (mapPanGesture) { mapPanGesture = null; return; }
+  if (mapAimPreview && mapPointerDown) {
+    const aim = mapAimPreview; mapAimPreview = null;
+    mapCommit({ objects: (mapData.objects || []).map(object => object.id === aim.id ? { ...object, lightDirection: aim.rotation } : object) });
+    mapAimLightFromId = ''; mapPointerDown = false; mapSetTool('select'); mapRefreshSelectionPanel(); mapDrawCanvas(); return;
+  }
   if (mapStroke) mapFinishStroke();
   else if (mapMoving && mapPointerDown) {
     const next = (mapData.objects || []).map(object => object.id === mapMoving.id ? { ...object, x: mapMoving.x, y: mapMoving.y } : object);
@@ -581,7 +631,7 @@ function mapOnPointerUp(event) {
 function mapAttachCanvas() {
   const canvas = document.querySelector('#mapCanvas'); if (!canvas) return;
   canvas.onpointerdown = mapOnPointerDown; canvas.onpointermove = mapOnPointerMove; canvas.onpointerup = mapOnPointerUp; canvas.onpointercancel = mapOnPointerUp;
-  canvas.oncontextmenu = event => event.preventDefault();
+  canvas.oncontextmenu = mapShowContextMenu;
   canvas.onwheel = event => { event.preventDefault(); const rect = canvas.getBoundingClientRect(); mapZoomBy(event.deltaY < 0 ? 1.12 : .89, event.clientX - rect.left, event.clientY - rect.top); };
   requestAnimationFrame(mapDrawCanvas);
 }
@@ -627,7 +677,7 @@ async function importMapBackup(event) {
       const isImageToken = object.kind === 'custom-token' && typeof object.imageData === 'string' && /^data:image\/(webp|png|jpeg);base64,/.test(object.imageData) && object.imageData.length <= 30_000 && inlineImageBytes + object.imageData.length <= 420_000;
       if (!isLabel && !isImageToken && !MAP_OBJECTS.some(item => item.id === object.kind)) return [];
       if (isImageToken) inlineImageBytes += object.imageData.length;
-      return [{ id: uid(), kind: isLabel ? 'label' : object.kind, ...(isLabel ? { label: String(object.label).slice(0, 60) } : {}), ...(isImageToken ? { tokenName: String(object.tokenName || 'Token').slice(0, 60), imageData: object.imageData } : {}), ...(object.lightEnabled && (isImageToken || ['agent-token', 'person-token', 'monster-token'].includes(object.kind)) ? { lightEnabled: true, lightRadius: Math.max(2, Math.min(14, Number(object.lightRadius) || 7)), lightAngle: Math.max(25, Math.min(100, Number(object.lightAngle) || 54)), lightType: object.lightType === 'lantern' ? 'lantern' : 'flashlight' } : {}), x: Math.max(0, Math.min(data.width - 1, Math.round(Number(object.x)))), y: Math.max(0, Math.min(data.height - 1, Math.round(Number(object.y)))), size: Math.max(.55, Math.min(2.4, Number(object.size) || 1)), rotation: ((Math.round(Number(object.rotation) || 0) % 360) + 360) % 360 }];
+      return [{ id: uid(), kind: isLabel ? 'label' : object.kind, ...(isLabel ? { label: String(object.label).slice(0, 60) } : {}), ...(isImageToken ? { tokenName: String(object.tokenName || 'Token').slice(0, 60), imageData: object.imageData } : {}), ...(object.lightEnabled && (isImageToken || ['agent-token', 'person-token', 'monster-token'].includes(object.kind)) ? { lightEnabled: true, lightRadius: Math.max(2, Math.min(14, Number(object.lightRadius) || 7)), lightAngle: Math.max(25, Math.min(100, Number(object.lightAngle) || 54)), lightDirection: ((Math.round(Number(object.lightDirection) || 0) % 360) + 360) % 360, lightType: object.lightType === 'lantern' ? 'lantern' : 'flashlight' } : {}), x: Math.max(0, Math.min(data.width - 1, Math.round(Number(object.x)))), y: Math.max(0, Math.min(data.height - 1, Math.round(Number(object.y)))), size: Math.max(.55, Math.min(2.4, Number(object.size) || 1)), rotation: ((Math.round(Number(object.rotation) || 0) % 360) + 360) % 360 }];
     });
     const metersPerTile = Math.max(.25, Math.min(100, Number(data.metersPerTile) || 1.5));
     const darkness = Math.max(0, Math.min(.9, Number(data.darkness) || 0));
@@ -652,7 +702,7 @@ function renderMapEditor() {
     root.querySelector('.map-editor-head')?.after(banner);
   }
   const toolGrid = root.querySelector('.map-tool-grid');
-  toolGrid?.insertAdjacentHTML('afterend', `<div class="map-token-import"><input id="map-token-file" type="file" accept="image/png,image/jpeg,image/webp" hidden ${editable ? '' : 'disabled'} onchange="importMapTokenImage(event)"><button class="map-tool-btn ${mapTool === 'token' ? 'active' : ''}" data-map-tool="token" ${editable ? '' : 'disabled'} onclick="mapUseTokenTool()">📷 Importar / posicionar token</button><span id="map-token-state">${mapPendingToken ? `Pronto: ${esc(mapPendingToken.name)} · clique no mapa para posicionar` : 'PNG, JPG ou WebP · token redondo com lanterna opcional'}</span></div>`);
+  toolGrid?.insertAdjacentHTML('afterend', `<div class="map-token-import"><input id="map-token-file" type="file" accept="image/png,image/jpeg,image/webp" hidden ${editable ? '' : 'disabled'} onchange="importMapTokenImage(event)"><button class="map-tool-btn ${mapTool === 'token' ? 'active' : ''}" data-map-tool="token" ${editable ? '' : 'disabled'} onclick="mapUseTokenTool()">📷 Importar / posicionar token</button><span id="map-token-state">${mapPendingToken ? (mapTool === 'token' ? `Pronto: ${esc(mapPendingToken.name)} · clique no mapa para posicionar` : `${esc(mapPendingToken.name)} carregado · arraste tokens para mover; use o botão para posicionar outro`) : 'PNG, JPG ou WebP · token redondo com lanterna opcional'}</span></div>`);
   const sideSections = root.querySelectorAll('.map-side-right .map-side-section');
   if (sideSections[1]) {
     const lighting = document.createElement('div'); lighting.className = 'map-lighting-box';
@@ -669,16 +719,19 @@ function renderMapEditor() {
     if (!actions || !actions.classList.contains('map-actions')) { actions = document.createElement('div'); selectionNote.after(actions); }
     actions.id = 'map-selection-actions';
   }
+  const helpText = root.querySelector('.map-side-right .map-side-section:last-child p.map-hint');
+  if (helpText) helpText.textContent = 'Arraste tokens para movê-los pelo grid · botão direito no token: lanterna e direção · botão do meio ou Mão: navegar · roda: zoom · Ctrl+Z / Ctrl+Y: desfazer/refazer.';
   mapUpdateHistoryControls(); mapAttachCanvas();
 }
 function initMapKeys() {
   if (window.__mapKeysInstalled) return; window.__mapKeysInstalled = true;
+  document.addEventListener('pointerdown', event => { if (!event.target.closest('.map-context-menu')) mapHideContextMenu(); });
   window.addEventListener('keydown', event => {
     if (!activeMapId) return; const tag = document.activeElement?.tagName; if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
     if (event.code === 'Space') { mapSpaceDown = true; event.preventDefault(); }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); event.shiftKey ? mapRedo() : mapUndo(); }
     else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') { event.preventDefault(); mapRedo(); }
-    else if (event.key === 'Escape') { closeActiveMapView(); renderMaps(); }
+    else if (event.key === 'Escape') { if (document.querySelector('#map-context-menu')) mapHideContextMenu(); else if (mapTool === 'aim-light') { mapSetTool('select'); toast('Pontaria da lanterna cancelada.'); } else { closeActiveMapView(); renderMaps(); } }
   });
   window.addEventListener('keyup', event => { if (event.code === 'Space') mapSpaceDown = false; });
   window.addEventListener('resize', () => { if (db.activePage === 'maps') mapDrawCanvas(); });
